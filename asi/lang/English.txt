@@ -1,0 +1,227 @@
+# OpenRR: the menu's texts in English, made from the code by asi/build/make_lang.py.
+# A copy with its msgstr lines translated is a new language (openrr-amd\lang\<name>.txt,
+# [OpenRR] Language in openrr-amd.ini); msgid "@language" names it in the menu, msgid "@font" its
+# letters (openrr-amd\lang\fonts\..., else the Windows CJK fonts, else English stays).
+
+msgid "@language"
+msgstr "English"
+
+msgid "Status"
+msgstr "Status"
+
+msgid "OptiScaler Plugin API v3 (RegisterProvider) is unavailable. Please update to OptiScaler v0.10 nightly."
+msgstr "OptiScaler Plugin API v3 (RegisterProvider) is unavailable. Please update to OptiScaler v0.10 nightly."
+
+msgid "OpenRR provider registration was disabled at startup ([OpenRR] Enabled = false). Enable it below and restart the game."
+msgstr "OpenRR provider registration was disabled at startup ([OpenRR] Enabled = false). Enable it below and restart the game."
+
+msgid "OpenRR could not register as an OptiScaler DLSSD provider. Check openrr-amd.log."
+msgstr "OpenRR could not register as an OptiScaler DLSSD provider. Check openrr-amd.log."
+
+msgid "Idle: waiting for the game to create a DLSS Ray Reconstruction feature."
+msgstr "Idle: waiting for the game to create a DLSS Ray Reconstruction feature."
+
+msgid "Note: %s"
+msgstr "Note: %s"
+
+msgid "Ready"
+msgstr "Ready"
+
+msgid "Building network..."
+msgstr "Building network..."
+
+msgid "Failed"
+msgstr "Failed"
+
+msgid "Unknown"
+msgstr "Unknown"
+
+msgid "State: %s%s%s%s"
+msgstr "State: %s%s%s%s"
+
+msgid "D3D12 Direct"
+msgstr "D3D12 Direct"
+
+msgid "Vulkan Native"
+msgstr "Vulkan Native"
+
+msgid "Vulkan Bridge"
+msgstr "Vulkan Bridge"
+
+msgid "Backend: %s"
+msgstr "Backend: %s"
+
+msgid "Backend note: %s"
+msgstr "Backend note: %s"
+
+msgid "History sampler fallback active (manual post blend; check openrr-amd.log)"
+msgstr "History sampler fallback active (manual post blend; check openrr-amd.log)"
+
+msgid "Resolution: %ux%u -> %ux%u"
+msgstr "Resolution: %ux%u -> %ux%u"
+
+msgid "GPU time (raw): %.2f ms (p50 %.2f ms, p95 %.2f ms)  |  Frames: %u"
+msgstr "GPU time (raw): %.2f ms (p50 %.2f ms, p95 %.2f ms)  |  Frames: %u"
+
+msgid "Est. w/o async preemption: %.2f ms (avg %.2f ms)"
+msgstr "Est. w/o async preemption: %.2f ms (avg %.2f ms)"
+
+msgid "Weights: %s"
+msgstr "Weights: %s"
+
+msgid "Coexistence: dlssnr-amd.asi detected (Direct path active)"
+msgstr "Coexistence: dlssnr-amd.asi detected (Direct path active)"
+
+msgid "Execution & Backend"
+msgstr "Execution & Backend"
+
+msgid "Enable OpenRR (Ray Reconstruction)"
+msgstr "Enable OpenRR (Ray Reconstruction)"
+
+msgid "Registers OpenRR as an OptiScaler Ray Reconstruction provider (restart required when toggling). Use OptiScaler's Upscalers -> RR Upscaler selector to switch providers live."
+msgstr "Registers OpenRR as an OptiScaler Ray Reconstruction provider (restart required when toggling). Use OptiScaler's Upscalers -> RR Upscaler selector to switch providers live."
+
+msgid "Auto (D3D12 Direct preferred)"
+msgstr "Auto (D3D12 Direct preferred)"
+
+msgid "D3D12 Backend"
+msgstr "D3D12 Backend"
+
+msgid "Legacy"
+msgstr "Legacy"
+
+msgid "New (recommended)"
+msgstr "New (recommended)"
+
+msgid "Fast (experimental)"
+msgstr "Fast (experimental)"
+
+msgid "Network Mode"
+msgstr "Network Mode"
+
+msgid "New"
+msgstr "New"
+
+msgid "Building fast kernels"
+msgstr "Building fast kernels"
+
+msgid "Fast kernels unavailable"
+msgstr "Fast kernels unavailable"
+
+msgid "Runtime: %s"
+msgstr "Runtime: %s"
+
+msgid "Auto (disable split when dlssnr-amd is present)"
+msgstr "Auto (disable split when dlssnr-amd is present)"
+
+msgid "Off (never split command lists)"
+msgstr "Off (never split command lists)"
+
+msgid "Coexist Split"
+msgstr "Coexist Split"
+
+msgid "Auto"
+msgstr "Auto"
+
+msgid "Hardware Depth (NDC)"
+msgstr "Hardware Depth (NDC)"
+
+msgid "Linear Depth"
+msgstr "Linear Depth"
+
+msgid "Depth Type"
+msgstr "Depth Type"
+
+msgid "Shader Read Optimal"
+msgstr "Shader Read Optimal"
+
+msgid "General"
+msgstr "General"
+
+msgid "Vulkan Input Layout"
+msgstr "Vulkan Input Layout"
+
+msgid "Re-init Upscaler"
+msgstr "Re-init Upscaler"
+
+msgid "Recreates active upscalers so backend or depth changes take effect without restarting."
+msgstr "Recreates active upscalers so backend or depth changes take effect without restarting."
+
+msgid "Re-init requested"
+msgstr "Re-init requested"
+
+msgid "Guides"
+msgstr "Guides"
+
+msgid "Use Disocclusion Mask"
+msgstr "Use Disocclusion Mask"
+
+msgid "Invert Disocclusion Mask"
+msgstr "Invert Disocclusion Mask"
+
+msgid "Clamp Disocclusion Mask (0..1)"
+msgstr "Clamp Disocclusion Mask (0..1)"
+
+msgid "Disocclusion Mask Scale"
+msgstr "Disocclusion Mask Scale"
+
+msgid "Use SSS Guide (ColorBeforeFog)"
+msgstr "Use SSS Guide (ColorBeforeFog)"
+
+msgid "Use Responsivity Mask"
+msgstr "Use Responsivity Mask"
+
+msgid "Use Color Before Transparency"
+msgstr "Use Color Before Transparency"
+
+msgid "Use Depth of Field Guide"
+msgstr "Use Depth of Field Guide"
+
+msgid "Use Reflection Motion Vectors"
+msgstr "Use Reflection Motion Vectors"
+
+msgid "Use Transparency Layer Opacity & Motion"
+msgstr "Use Transparency Layer Opacity & Motion"
+
+msgid "Language"
+msgstr "Language"
+
+msgid "openrr-amd\\lang\\<name>.txt; the file reloads when it changes."
+msgstr "openrr-amd\\lang\\<name>.txt; the file reloads when it changes."
+
+msgid "Updated OptiScaler.ini ([Menu] TTFFontPath). Restart the game to display non-Latin text."
+msgstr "Updated OptiScaler.ini ([Menu] TTFFontPath). Restart the game to display non-Latin text."
+
+msgid "OptiScaler's built-in font has Latin glyphs only. Configure [Menu] TTFFontPath in OptiScaler.ini and restart to display this language."
+msgstr "OptiScaler's built-in font has Latin glyphs only. Configure [Menu] TTFFontPath in OptiScaler.ini and restart to display this language."
+
+msgid "Configure CJK Font in OptiScaler.ini"
+msgstr "Configure CJK Font in OptiScaler.ini"
+
+msgid "No CJK font file found in openrr-amd\\lang\\fonts or C:\\Windows\\Fonts."
+msgstr "No CJK font file found in openrr-amd\\lang\\fonts or C:\\Windows\\Fonts."
+
+msgid "Could not write OptiScaler.ini. Check file permissions."
+msgstr "Could not write OptiScaler.ini. Check file permissions."
+
+
+msgid "Kernels"
+msgstr "Kernels"
+
+msgid "LLPC (as OpenRR 0.1.7)"
+msgstr "LLPC (as OpenRR 0.1.7)"
+
+msgid "ACO (RX 9000, default)"
+msgstr "ACO (RX 9000, default)"
+
+msgid "ACO is the default and needs openrr-amd\\shaders-aco and openrr-amd\\aco; without them, on RX 7000 and on Vulkan, LLPC runs. Legacy always runs LLPC (the same image, faster there). Takes effect when the feature is created again (Re-init Upscaler)."
+msgstr "ACO is the default and needs openrr-amd\\shaders-aco and openrr-amd\\aco; without them, on RX 7000 and on Vulkan, LLPC runs. Legacy always runs LLPC (the same image, faster there). Takes effect when the feature is created again (Re-init Upscaler)."
+
+msgid "ACO (Legacy: LLPC)"
+msgstr "ACO (Legacy: LLPC)"
+
+msgid "Kernels: %s"
+msgstr "Kernels: %s"
+
+msgid "ACO not used: %s"
+msgstr "ACO not used: %s"

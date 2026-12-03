@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Our own 5-tap bicubic phase table (513 x float4: left weight, middle weight, right weight, middle
 offset), the role of kBicubicHwPhaseWeightsGlobal in rr2_post.
 

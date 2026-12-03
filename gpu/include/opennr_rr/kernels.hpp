@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Push-constant blocks of the rr2 kernels (must match gpu/shaders/*.comp, scalar layout) and the
 // recording helpers. Pointers are buffer device addresses.
 #pragma once
@@ -12,7 +12,7 @@ namespace onr {
 
 struct I2 { int32_t x, y; };
 
-struct ClearRangePC { uint64_t ptr; uint32_t count; };
+struct ClearRangePC { uint64_t ptr; uint32_t count; uint32_t value = 0; };
 struct PooledHistory2PC { uint64_t src, dst; I2 in_size, out_size; };
 struct AeSumPC { uint64_t color, acc; I2 size, origin, maxv; };
 struct AeFinalPC { uint64_t acc, next_acc, exposure, prev, block; float inv_count; uint32_t reset, next_words; };
@@ -92,7 +92,7 @@ struct DecUpPC {
     uint64_t xlo, up_w, up_b;
     I2 lo_size;
     uint32_t s_skip;
-    int32_t live_h;   // fast dec0_0: rows of the TensorOutput that dec0_1 reads (0: all)
+    int32_t live_h;   // fast dec0_0: packed live_h (low 16) | live_w << 16 (high 16) that dec0_1 reads (0: all)
 };
 // dec_dfn_<C>_<X> (rr2_decN_kernel_1) and dec_head_32_64 (rr2_dec0_kernel_1, no tensor output)
 struct DecDfnPC {
@@ -118,8 +118,10 @@ public:
     void load(Gpu& dev, const std::string& spv_dir);
     // only the named kernels (<dir>/<name>.spv); throws when one is missing
     void load(Gpu& dev, const std::string& spv_dir, const std::vector<std::string>& names);
-    // the named kernels that have a <name>_lt.spv (or another suffix), each under its plain name (Engine::set_lite)
+    // the named kernels that have a <name>_lt.spv (or another suffix), each under its plain name (harness/tests)
     void load_lite(Gpu& dev, const std::string& spv_dir, const std::vector<std::string>& names, const char* suffix = "_lt");
+    // strict release fast-mode loader: every <name><suffix>.spv in `names` is required and loaded under <name>
+    void load_required_variants(Gpu& dev, const std::string& spv_dir, const std::vector<std::string>& names, const char* suffix);
     std::vector<std::string> names() const;
     void unload(Gpu& dev);
     const Kernel& operator[](const std::string& n) const { return k_.at(n); }
@@ -141,6 +143,7 @@ public:
     void run(Gpu& d, const std::string& n, const void* pc, uint32_t size, uint32_t groups) const;
 
 private:
+    friend struct EngineTestAccess;
     std::map<std::string, Kernel> k_;
 };
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // D3D12 path (D3D_GUIDES: d3d_enc0_attr_f, d3d_ae): a guide the game gave as a texture view of set 0 is read there,
 // through the conversion of ingest.comp, so every value is the one the ingest would have stored in its guide buffer and
 // the ingest does not run for it. A guide that had to be copied is still ingested and read from its buffer; an absent

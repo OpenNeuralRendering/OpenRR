@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The D3D12 path's check at create (FASE10-D3D12-RUNTIME.md): every push constant dword reaches the kernel at its
 // place (the first three, the ones read through the spill table by index, the last one) and so does the workgroup
 // count. out[i] = k * i + mid[i % 57] + last + 65536 * groups.

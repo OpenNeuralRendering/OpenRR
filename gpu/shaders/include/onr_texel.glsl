@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Texels of a D3D12 placed footprint (row pitch in bytes, rows packed from byte 0) read and written as vec4.
 // Format codes are the runtime's (runtime/src/formats.hpp), not DXGI's.
 #define TF_RGBA16F 1u

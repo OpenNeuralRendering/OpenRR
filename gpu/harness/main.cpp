@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // GPU harness: runs each rr2 kernel on the captured inputs (case folders written by
 // gpu/tools/prep_cases.py) and compares with the captured outputs and with ref-impl.
 #include "harness.hpp"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Weights rebuilt in C++ from the DLL (weights.cpp) against the case files written by prep_cases.py from the
 // Python reference (ref-impl/weights.py): every tensor and kernel scalar must be bit for bit the same.
 #include <cstdio>

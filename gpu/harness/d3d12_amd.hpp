@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Prototype (FASE9-D3D12): our Vulkan kernels on a plain D3D12 device. The pipeline ELF that the AMD Vulkan driver
 // compiled (LLPC, WMMA and all) is handed to the AMD D3D12 driver through its extension interface
 // (IAmdExtD3DDevice5::CreateComputePipelineFromElf); push constants travel as root constants. Buffers are reached

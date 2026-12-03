@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Float model of gpu/shaders/include/onr_block.glsl on a case folder: fp32 products with the bias as the
 initial accumulator, fp16 at the same points as the shader. Compares with the capture (exp.u8), ref-impl
 (ref.u8) and the GPU output (gpu_out.u8, written by the harness with ONR_ENC_DEBUG=1).

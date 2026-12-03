@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rgba16f image (tight) into the placed footprint the game's output texture is copied from, in that texture's
 // format. A source of another size is scaled bilinearly (the colour while the network is not ready).
 #version 460

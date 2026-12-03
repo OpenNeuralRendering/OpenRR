@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2_enc0, first half: the 43 per-pixel input attributes of the network (fp16, before the dither), the DFN image of
 // the level and the motion vector surfaces of the frame (PrevMvec2, PrevMvecEroded, PrevMvecNondilated).
 // FP32 scalar math with fused FMAs as in the reference kernel; filtered reads are bilinear with clamp, 8-bit

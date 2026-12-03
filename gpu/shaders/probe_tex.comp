@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Probe: AMD bilinear sampler vs the reference filtering rule (8-bit rounded fraction, exact blend,
 // fp16 RN) done by hand. tex[0]: normalized coords, tex[1]: unnormalized, both linear + clamp.
 #version 460

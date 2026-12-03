@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2_post: anisotropic Gaussian upsample of the network output to the internal resolution, history
 // reprojection with up to four motion-vector candidates (5-tap bicubic), gated blend. Stores the new
 // InternalHistory, this slice of OutputHistRes (input of the 3:2 downsample) and the 2x2-mean
@@ -84,8 +84,10 @@ vec3 hist_texel(int x, int y) { return vec3(AT32(F16x4Buf, pc.hist_in, y * pc.si
 #ifdef POST_PLAIN
 // reset bit 4: InternalHistory through the sampler (linear, clamp, unnormalized; tex[bit 5] is a linear image over
 // hist_in), at texel coordinates already on the reference's 8-bit grid, rounded to fp16 as a fp16 texture fetch is
-layout(set = 0, binding = 0) uniform sampler2D tex[8];
-vec3 hist_hw(float x, float y) { return vec3(f16vec3(textureLod(tex[(pc.reset >> 5) & 1u], vec2(x, y), 0.0).xyz)); }
+// the images and their one sampler apart (the host binds them so, as for TheAutomatic's kernels): the same fetch
+layout(set = 0, binding = 0) uniform texture2D tex[8];
+layout(set = 0, binding = 1) uniform sampler tex_smp;
+vec3 hist_hw(float x, float y) { return vec3(f16vec3(textureLod(sampler2D(tex[(pc.reset >> 5) & 1u], tex_smp), vec2(x, y), 0.0).xyz)); }
 #endif
 
 // The bicubic is a cross of 5 bilinear taps. The outer ones (x - 1.5, x + 1.5 and the same in y) sit on

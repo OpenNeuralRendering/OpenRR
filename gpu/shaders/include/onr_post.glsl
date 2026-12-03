@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Log encoding of the post/history path: v = 0.36 * log10(1 + 100 y) (no 1/2.45 here).
 
 #ifdef LT_POST_LOG

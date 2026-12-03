@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// rr2_decN_kernel_0: up from 128 channels + scaled skip, block C = 96, X = 128 (k8 path) (see include/onr_block.glsl).
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "onr_common.glsl"
+#define ENC_C 96
+#define ENC_X 128
+#define ENC_K8 1
+#define DEC_UP 1
+#define ENC_CP 128
+#if defined(LT_MLP8)
+#define MLP_SLICE_LOOP [[dont_unroll]]
+#endif
+#include "onr_block.glsl"

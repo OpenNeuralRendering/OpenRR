@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // FLOW (the _fl kernels, enc2 .. dec2_1): consecutive kernels of the small levels run without a barrier between them.
 // Each window of kernel FLOW_SLOT counts itself done in its window row; a window of the next kernel (FLOW_WAIT) first
 // waits for the rows of the previous kernel its inputs come from (one row of margin each side, the whole kernel when its

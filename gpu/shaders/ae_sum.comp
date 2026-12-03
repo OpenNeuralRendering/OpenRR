@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2 auto exposure, pass 1: per 16x16 block an fp32 tree sum of clamp(0.25R+0.5G+0.25B, 0, 1e4),
 // scaled to fixed point and added to a u64 (order independent, so deterministic).
 #version 460

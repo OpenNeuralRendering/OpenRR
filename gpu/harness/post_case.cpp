@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2_post on frame 10: four slices, then our slices through our downsample against the final output.
 // Tolerance case (docs/FASE3C.md section 4): the residual is exp2/log2 rounding, as in ref-impl.
 #include <cstdio>

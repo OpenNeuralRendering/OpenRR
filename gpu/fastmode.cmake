@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-or-later
 # What the user's "Fast mode" changes, per shader source: the defines of its _lt kernels. docs/FASE24-FASTMODE.md has the
 # ladder. A kernel left out here stays on its _f file in that mode.
 set(LT_DEFS_enc0_stage_32_64 LT_FAR=2 LT_FAR1=2 LT_Q16=1 LT_VO=1 LT_SYM=1 LT_EXP=1 LT_RCP=1 LT_HM=1)

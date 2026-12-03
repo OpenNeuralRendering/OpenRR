@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Probes of the AMD GPU's arithmetic (no capture needed): `opennr_rr_harness probe`.
 #include <algorithm>
 #include <cmath>

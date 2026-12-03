@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2_encN kernel: block (k8 path) + DFN head + pooling + merge to 160 channels (see include/onr_block.glsl).
 #version 460
 #extension GL_GOOGLE_include_directive : require

@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// rr2_encN kernel: block (k8 path) + DFN head + pooling + merge to 128 channels (see include/onr_block.glsl).
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "onr_common.glsl"
+#define ENC_C 96
+#define ENC_X 128
+#define ENC_K8 1
+#define ENC_STAGE 1
+#define ENC_CO 128
+// The measured Fast flow/lite path uses one token tile per wave. On ACO
+// this reduces VGPRs 256 -> 240 and removes scratch; other variants keep W2.
+#if defined(ENC_F32) && ENC_F32 && defined(FLOW) && FLOW && defined(LT_EXP) && LT_EXP && defined(LT_RCP) && LT_RCP && defined(LT_HM) && LT_HM
+#define W2 0
+// W2's DFN uses SIG_RCP under LT_HM. Preserve that policy in this body too.
+#define ENC_DFN_SIG_RCP 1
+#endif
+#include "onr_block.glsl"

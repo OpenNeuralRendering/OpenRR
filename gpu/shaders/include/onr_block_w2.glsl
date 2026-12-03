@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Two subgroups per window (W2: C = 64 and 96, fast variant), included by onr_block_fast.glsl in place of its main.
 // Subgroup w holds the 32 tokens 32 w .. 32 w + 31 (token tiles 2 w, 2 w + 1) as x^T, 2 token tiles x NT channel
 // tiles in registers, and does every row-local product for them with each weight fragment serving both tiles.

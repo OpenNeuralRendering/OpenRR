@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2_post, prologue: per network pixel the fp16 values the splat reads (the reference kernel builds the
 // same thing per CTA in shared memory). 12 halves per pixel:
 //   0..3  enc(DFN.rgb), ajab.x     4..7  ajab.y, ajab.z, 0, aniso.x * -1/(2 ln 2)

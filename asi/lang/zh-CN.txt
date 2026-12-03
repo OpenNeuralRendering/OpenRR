@@ -1,0 +1,232 @@
+# OpenRR: the menu's texts in 简体中文. Copy it into openrr-amd\lang in the game's folder and set
+# [OpenRR] Language=zh-CN in openrr-amd.ini (or pick it in the menu).
+#
+# The letters: msgid "@font" names a font file beside this file (fonts\NotoSansCJKsc-Regular.ttf of the
+# OpenRR language pack, SIL Open Font License 1.1, fonts\Noto-CJK-LICENSE.txt); without it the Windows
+# CJK fonts (msyh.ttc / simhei.ttf) are used, and if OptiScaler has no CJK TTFFontPath configured,
+# the tab falls back to English until configured and restarted.
+
+msgid "@language"
+msgstr "简体中文"
+
+msgid "@font"
+msgstr "fonts/NotoSansCJKsc-Regular.ttf"
+
+msgid "Status"
+msgstr "状态"
+
+msgid "OptiScaler Plugin API v3 (RegisterProvider) is unavailable. Please update to OptiScaler v0.10 nightly."
+msgstr "当前 OptiScaler 不支持 Plugin API v3（RegisterProvider），请升级到 OptiScaler v0.10 nightly。"
+
+msgid "OpenRR provider registration was disabled at startup ([OpenRR] Enabled = false). Enable it below and restart the game."
+msgstr "启动时已禁用 OpenRR 提供者注册（[OpenRR] Enabled = false）。请在下方开启并重启游戏。"
+
+msgid "OpenRR could not register as an OptiScaler DLSSD provider. Check openrr-amd.log."
+msgstr "OpenRR 未能注册为 OptiScaler DLSSD 提供者，请检查 openrr-amd.log。"
+
+msgid "Idle: waiting for the game to create a DLSS Ray Reconstruction feature."
+msgstr "空闲：正在等待游戏创建 DLSS 光线重建特性。"
+
+msgid "Note: %s"
+msgstr "说明：%s"
+
+msgid "Ready"
+msgstr "就绪"
+
+msgid "Building network..."
+msgstr "正在构建网络..."
+
+msgid "Failed"
+msgstr "失败"
+
+msgid "Unknown"
+msgstr "未知"
+
+msgid "State: %s%s%s%s"
+msgstr "状态：%s%s%s%s"
+
+msgid "D3D12 Direct"
+msgstr "D3D12 直连"
+
+msgid "Vulkan Native"
+msgstr "Vulkan 原生"
+
+msgid "Vulkan Bridge"
+msgstr "Vulkan 桥接"
+
+msgid "Backend: %s"
+msgstr "后端：%s"
+
+msgid "Backend note: %s"
+msgstr "后端说明：%s"
+
+msgid "History sampler fallback active (manual post blend; check openrr-amd.log)"
+msgstr "历史采样器已回退（改用手动后处理混合；详见 openrr-amd.log）"
+
+msgid "Resolution: %ux%u -> %ux%u"
+msgstr "分辨率：%ux%u -> %ux%u"
+
+msgid "GPU time (raw): %.2f ms (p50 %.2f ms, p95 %.2f ms)  |  Frames: %u"
+msgstr "GPU 耗时（原始）：%.2f ms（p50 %.2f ms，p95 %.2f ms） |  帧数：%u"
+
+msgid "Est. w/o async preemption: %.2f ms (avg %.2f ms)"
+msgstr "估算去除异步抢占耗时：%.2f ms（平均 %.2f ms）"
+
+msgid "Weights: %s"
+msgstr "权重：%s"
+
+msgid "Coexistence: dlssnr-amd.asi detected (Direct path active)"
+msgstr "共存：检测到 dlssnr-amd.asi（直连路径已激活）"
+
+msgid "Execution & Backend"
+msgstr "执行与后端"
+
+msgid "Enable OpenRR (Ray Reconstruction)"
+msgstr "启用 OpenRR（光线重建）"
+
+msgid "Registers OpenRR as an OptiScaler Ray Reconstruction provider (restart required when toggling). Use OptiScaler's Upscalers -> RR Upscaler selector to switch providers live."
+msgstr "将 OpenRR 注册为 OptiScaler 光线重建提供者（切换后需重启游戏）。可在 OptiScaler 的 Upscalers -> RR Upscaler 菜单中实时切换提供者。"
+
+msgid "Auto (D3D12 Direct preferred)"
+msgstr "自动（优先 D3D12 直连）"
+
+msgid "D3D12 Backend"
+msgstr "D3D12 后端"
+
+msgid "Legacy"
+msgstr "传统"
+
+msgid "New (recommended)"
+msgstr "标准（推荐）"
+
+msgid "Fast (experimental)"
+msgstr "极速（实验性）"
+
+msgid "Network Mode"
+msgstr "网络模式"
+
+msgid "New"
+msgstr "标准"
+
+msgid "Building fast kernels"
+msgstr "正在构建加速内核"
+
+msgid "Fast kernels unavailable"
+msgstr "加速内核不可用"
+
+msgid "Runtime: %s"
+msgstr "运行时模式：%s"
+
+msgid "Auto (disable split when dlssnr-amd is present)"
+msgstr "自动（存在 dlssnr-amd 时禁用拆分）"
+
+msgid "Off (never split command lists)"
+msgstr "关闭（永不拆分命令列表）"
+
+msgid "Coexist Split"
+msgstr "共存拆分策略"
+
+msgid "Auto"
+msgstr "自动"
+
+msgid "Hardware Depth (NDC)"
+msgstr "硬件深度（NDC）"
+
+msgid "Linear Depth"
+msgstr "线性深度"
+
+msgid "Depth Type"
+msgstr "深度类型"
+
+msgid "Shader Read Optimal"
+msgstr "着色器只读（推荐）"
+
+msgid "General"
+msgstr "通用"
+
+msgid "Vulkan Input Layout"
+msgstr "Vulkan 输入布局"
+
+msgid "Re-init Upscaler"
+msgstr "重新初始化超分"
+
+msgid "Recreates active upscalers so backend or depth changes take effect without restarting."
+msgstr "重新初始化当前超分，使后端或深度类型修改无需重启即可生效。"
+
+msgid "Re-init requested"
+msgstr "已请求重新初始化"
+
+msgid "Guides"
+msgstr "引导图"
+
+msgid "Use Disocclusion Mask"
+msgstr "使用去遮挡遮罩"
+
+msgid "Invert Disocclusion Mask"
+msgstr "反转去遮挡遮罩"
+
+msgid "Clamp Disocclusion Mask (0..1)"
+msgstr "限制去遮挡遮罩范围（0..1）"
+
+msgid "Disocclusion Mask Scale"
+msgstr "去遮挡遮罩缩放"
+
+msgid "Use SSS Guide (ColorBeforeFog)"
+msgstr "使用次表面散射引导图（SSS）"
+
+msgid "Use Responsivity Mask"
+msgstr "使用响应度遮罩"
+
+msgid "Use Color Before Transparency"
+msgstr "使用半透明前颜色"
+
+msgid "Use Depth of Field Guide"
+msgstr "使用景深引导图"
+
+msgid "Use Reflection Motion Vectors"
+msgstr "使用反射运动矢量"
+
+msgid "Use Transparency Layer Opacity & Motion"
+msgstr "使用半透明层不透明度与运动矢量"
+
+msgid "Language"
+msgstr "语言"
+
+msgid "openrr-amd\\lang\\<name>.txt; the file reloads when it changes."
+msgstr "读取 openrr-amd\\lang\\<name>.txt；文件修改后会自动重载。"
+
+msgid "Updated OptiScaler.ini ([Menu] TTFFontPath). Restart the game to display non-Latin text."
+msgstr "已更新 OptiScaler.ini 字体设置，重启游戏后生效。"
+
+msgid "OptiScaler's built-in font has Latin glyphs only. Configure [Menu] TTFFontPath in OptiScaler.ini and restart to display this language."
+msgstr "OptiScaler 内置字体仅支持英文。请配置中文字体并重启游戏。"
+
+msgid "Configure CJK Font in OptiScaler.ini"
+msgstr "一键写入中文字体到 OptiScaler.ini"
+
+msgid "No CJK font file found in openrr-amd\\lang\\fonts or C:\\Windows\\Fonts."
+msgstr "未在 openrr-amd\\lang\\fonts 或系统字体目录找到可用的中文字体。"
+
+msgid "Could not write OptiScaler.ini. Check file permissions."
+msgstr "无法写入 OptiScaler.ini，请检查文件权限。"
+
+msgid "Kernels"
+msgstr "内核"
+
+msgid "LLPC (as OpenRR 0.1.7)"
+msgstr "LLPC（同 OpenRR 0.1.7）"
+
+msgid "ACO (RX 9000, default)"
+msgstr "ACO（RX 9000，默认）"
+
+msgid "ACO is the default and needs openrr-amd\\shaders-aco and openrr-amd\\aco; without them, on RX 7000 and on Vulkan, LLPC runs. Legacy always runs LLPC (the same image, faster there). Takes effect when the feature is created again (Re-init Upscaler)."
+msgstr "默认的 ACO 需要 openrr-amd\\shaders-aco 和 openrr-amd\\aco；缺少时以及在 RX 7000 和 Vulkan 上运行 LLPC。传统模式始终运行 LLPC（图像相同，更快）。重新创建功能后生效（重新初始化 Upscaler）。"
+
+msgid "ACO (Legacy: LLPC)"
+msgstr "ACO（传统：LLPC）"
+
+msgid "Kernels: %s"
+msgstr "内核：%s"
+
+msgid "ACO not used: %s"
+msgstr "未使用 ACO：%s"

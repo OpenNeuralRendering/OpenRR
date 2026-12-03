@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // One rr2 frame on the GPU: the 26 launches of preset F (pooled_history2, auto exposure, enc0..enc5, dec4..dec0,
 // post, downsample) with every recurrent state kept here (ping-pong by frame parity) and every launch parameter
 // derived from the frame's inputs (FASE4.md section 3). Records into the Device's current command buffer.
@@ -15,11 +15,11 @@ struct EngineFrame {
     I2 render{}, output{};
     float jitter[2] = {};       // render pixels
     float mv_scale[2] = {1, 1}; // raw motion vector -> render pixels
-    bool mv_jittered = false;   // the motion vectors include (previous - current) jitter (NGX MVJittered)
     float world_to_view[16] = {};
     float view_to_clip[16] = {};
     float depth_sign = 1;       // the depth guide holds view z * depth_sign (linear, positive ahead)
     bool reset = false;
+    bool mv_jittered = false;  // ONR_RR_FRAME_MV_JITTERED: the motion vectors include the jitter difference
     uint64_t transparency = 0;   // the transparency layer, rgba16f at the render size; 0 = none
     // or, D3D12 with the output written in place, read from the game's texture: descriptor transparency_view - 1, origin x | y << 16
     uint32_t transparency_view = 0, transparency_origin = 0;
@@ -92,19 +92,49 @@ struct DfnImport {
 std::vector<uint8_t> qv_bytes(const uint16_t* v, size_t n);
 // row-major [n / K][K] weights followed by the same values in 16x16 tiles (wout, fc1, fc2 of the network kernels)
 std::vector<uint16_t> with_tiles(const std::vector<uint16_t>& v, size_t K);
+// fp16 bits -> OCP e4m3 code, round-to-nearest-even, satfinite (never emits the NaN codes 0x7f/0xff)
+uint8_t e4m3_rne(uint16_t h);
+
+// Optional offline diagnostic frame capture ([Debug] in openrr-amd.ini or ONR_RR_CAPTURE_DIR env).
+// Disabled by default (zero overhead, zero memory, zero keyboard polling when disabled).
+constexpr int kCaptureMinFrames = 1;
+constexpr int kCaptureDefaultFrames = 16;
+constexpr int kCaptureMaxFrames = 60;
+constexpr uint64_t kCaptureDefaultMinFreeBytes = 5ull * 1024ull * 1024ull * 1024ull;
+
+struct CaptureConfig {
+    bool enabled = false;
+    std::string dir;          // UTF-8 path; empty or "auto" -> %LOCALAPPDATA%\OpenRR\captures\<ExeStem>
+    int frames = kCaptureDefaultFrames;
+    int ref_mode = 1;         // 0 = inputs only, 1 = first+last ref, 2 = all frames ref
+    int start_frame = -1;     // -1 = interactive Ctrl+Shift+F9, >=0 = auto-trigger once at frame N
+    uint64_t min_free_bytes = kCaptureDefaultMinFreeBytes;
+};
+
+void set_capture_config(const CaptureConfig& cfg);
+CaptureConfig get_capture_config();
+// Resolves "" or "auto" (case-insensitive) to %LOCALAPPDATA%\OpenRR\captures\<ExeStem> (UTF-8).
+std::string resolve_capture_dir(const std::string& configured_dir);
+// Estimates total disk bytes required for one capture clip (used for pre-flight free-space guard).
+uint64_t estimate_capture_clip_bytes(I2 render, I2 pad, I2 internal, uint32_t frames, int ref_mode, bool fast, bool pair_e8, bool wide);
+// Atomically reserves the next unused clip_XXXX directory under base_dir; returns false on failure.
+bool reserve_exclusive_clip_dir(const std::string& base_dir, uint32_t& next_clip_id, uint32_t& out_clip_id, std::string& out_dir_u8);
 
 class Engine {
 public:
-    void init(Gpu& dev, const Kernels& k, const Weights& w);
+    void init(Gpu& dev, const Kernels& k, const Weights& w, bool pack_fp8 = true);
     void destroy();
     void set_fast(bool fast) { fast_ = fast; }
-    void set_kernels(const Kernels* k, bool fast) { k_ = k, fast_ = fast; }
+    void set_kernels(const Kernels* k, bool fast) { base_ = k_ = k, fast_ = fast; }
+    // the ACO set runs the fast mode; k (the default set, same kernel names) runs the frames without it
+    void set_legacy(const Kernels* k) { legacy_ = k; }
     const Kernels* kernels() const { return k_; }
     bool fast() const { return fast_; }
     // resize() sizes some buffers for the mode (the fast record, the faithful post's fixup list)
     bool sized_for_mode() const { return sized_fast_ == fast_; }
     // (re)allocates everything sized by the frame (outside a recording: it uploads); the history starts over
     void resize(I2 render, I2 output, I2 max_render = {});
+    bool last_resize_allocated() const { return last_resize_allocated_; }
     I2 render() const { return render_; }
     I2 output() const { return output_; }
     // out: rgba16f, output.x * output.y
@@ -138,6 +168,9 @@ public:
     void set_delta_alpha(float a) { dh_alpha_ = a; }
     // the fast post's history taps on the sampler where the device has it (default); off: its hand blend, as on D3D12
     void set_history_sampler(bool on) { sampler_ = on; }
+    I2 internal() const { return internal_; }
+    bool history_sized() const { return hist_[0].addr != 0 && hist_[1].addr != 0; }
+    bool history_sampler_active() const { return sampler_ && hist_img_[0].img && hist_img_[1].img; }
     // the kernel names one mode needs
     static std::vector<std::string> kernel_names(const Weights& w, bool fast);
     // the small levels without barriers between them (optional: without them every level keeps its barrier)
@@ -151,6 +184,9 @@ public:
     void set_lite(const Kernels* k) { lk_ = k; }
     void set_lite_on(bool on) { lite_on_ = on; }
     bool lite_active() const { return frame_lite_; }
+    void set_fp8_ok(bool on) { fp8_ok_ = on; }
+    void set_aco_layout(bool on) { aco_layout_ = on; }   // before init: weight tails as the ACO set reads them
+    bool fp8_ok() const { return fp8_ok_; }
     // the fast mode's deep levels from an earlier frame. mode 0: off; 1: the levels from `level` down
     // run once every `period` frames and the decoder above reads their last output in between; 2: they run every frame,
     // beside the decoder levels above, which read the previous frame's output; 3: they run two frames in four, the other
@@ -160,12 +196,14 @@ public:
     void set_deep_on(bool on) { deep_on_ = on; }
 
 private:
+    friend struct EngineTestAccess;
+    friend struct EngineRuntimeTraceAccess;
     struct StageBufs { Buffer in_a, in_b, out, out_b, fc1, fc1_b, fc2, fc2_b, bias, dfn_w, dfn_b, mrg_w, mrg_b, up_w, up_b; };
     Buffer make(size_t bytes);
     bool out_image_ = false;
     Buffer upload(const H16& v);
-    Buffer upload_qv(const H16& v, const H16& lr);
-    void upload_stage(const StageWeights& s, StageBufs& b);
+    Buffer upload_qv(const H16& v, const H16& lr, bool pack_fp8 = true);
+    void upload_stage(const StageWeights& s, StageBufs& b, bool pack_fp8);
     EncBlockPC block_pc(const StageWeights& s, const StageBufs& b, uint64_t x, uint64_t y, I2 size, I2 shift) const;
     std::string sfx() const { return fast_ ? "_f" : ""; }
     void run(Gpu& d, const std::string& n, const void* pc, uint32_t size, uint32_t groups) const {
@@ -173,11 +211,15 @@ private:
     }
 
     Gpu* dev_ = nullptr;
-    const Kernels* k_ = nullptr;
+    const Kernels* k_ = nullptr;   // this frame's: base_, or legacy_ on a frame without the fast mode
+    const Kernels* base_ = nullptr;
+    const Kernels* legacy_ = nullptr;
     const Kernels* lk_ = nullptr;
     bool lite_on_ = false, frame_lite_ = false;   // frame_lite_: this frame's, taken in record_net
     const Weights* w_ = nullptr;
-    bool fast_ = true, sized_fast_ = true, flow_on_ = true;
+    bool fast_ = true, sized_fast_ = true, flow_on_ = true, fp8_ok_ = false, aco_layout_ = false;
+    bool last_resize_allocated_ = false;
+    bool last_ds2_ran_ = false;   // whether the last record_net() dispatched pooled_history2 (tests)
     std::vector<Buffer> fixed_, sized_;
     StageBufs enc_[6], dec0_[5], dec1_[5];
     Buffer embed_w_, embed_b_, lut_, masks_, tab_, bicubic_, gtab_;
@@ -217,6 +259,93 @@ private:
     uint64_t deep_wrote_ = ~0ull;    // frame_ of the last frame that wrote them
     uint64_t deep_wb_[2] = {~0ull, ~0ull};   // mode 3: per buffer
     uint64_t deep_since_ = 0;        // fast mode frames since the last reset
+
+    // Optional offline diagnostic capture (disabled by default; zero overhead when !cap_.enabled)
+    static constexpr uint32_t kCapRing = 6;
+    static constexpr uint32_t kCapDoneMagic = 0x4F4E5243u;   // "ONRC" GPU-written completion sentinel
+    struct CapBlobDesc {
+        uint32_t id = 0;
+        uint32_t bytes = 0;
+        uint64_t offset = 0;
+    };
+    struct CapHeader {
+        char magic[8];
+        uint32_t version;
+        uint32_t clip_id;
+        uint32_t clip_frame;
+        uint32_t flags;
+        uint64_t engine_frame;
+        int32_t render_w, render_h;
+        int32_t output_w, output_h;
+        int32_t pad_w, pad_h;
+        int32_t internal_w, internal_h;
+        int32_t ds_w, ds_h;
+        float jitter[2];
+        float prev_jitter[2];
+        float mv_scale[2];
+        float post_gate;
+        float head_k_scale;
+        float head_k_tanh;
+        float depth_sign;
+        uint32_t attr_stride_bytes;
+        uint32_t blob_count;
+        uint32_t reserved0[2];
+        CapBlobDesc blobs[12];
+        uint8_t reserved1[192];
+    };
+    static_assert(sizeof(CapBlobDesc) == 16);
+    static_assert(sizeof(CapHeader) == 512);
+
+    struct CapSlot {
+        Buffer buf;
+        void* map = nullptr;
+        CapHeader hdr{};
+        std::string clip_dir;
+        uint64_t rb_off[12] = {};
+        uint64_t serial = 0;
+        uint64_t total_rb_bytes = 0;
+        bool pending = false;
+        bool tracked = false;
+        bool post_recorded = false;
+        bool sentinel_written = false;
+        bool deferred_tile = false;
+    };
+    struct CaptureState {
+        bool enabled = false;
+        std::string dir;
+        std::string active_clip_dir;
+        std::string clip_report_dir;
+        Buffer done_buf;             // 16 B device buffer holding kCapDoneMagic for post-barrier completion sentinel
+        uint32_t clip_frames = kCaptureDefaultFrames;
+        int64_t start_frame = -1;
+        int ref_mode = 1;
+        uint64_t min_free_bytes = kCaptureDefaultMinFreeBytes;
+        bool recording = false;
+        bool clip_report_pending = false;
+        bool auto_triggered = false;
+        bool hotkey_prev = false;
+        bool io_error_logged = false;
+        uint32_t next_clip_id = 0;
+        uint32_t clip_id = 0;
+        uint32_t clip_frame = 0;
+        uint32_t clip_written_frames = 0;
+        uint32_t ring_cursor = 0;
+        uint32_t pending_count = 0;
+        int active_slot = -1;
+        CapSlot ring[kCapRing];
+    } cap_;
+
+    void cap_init();
+    void cap_destroy();
+    void cap_drain_ready(bool at_destroy);
+    bool cap_write_slot(CapSlot& s);
+    bool cap_resolve_buf(const Buffer& b, const Buffer*& out_buf, VkDeviceSize& out_off, VkDeviceSize copy_bytes) const;
+    void cap_copy_blob(CapSlot& s, uint32_t blob_id, const Buffer& src, uint32_t bytes);
+    void cap_begin_frame(const EngineFrame& f, bool reset, bool pair_e8, bool wide, bool reset_k32,
+                         const Buffer& attr_src, uint32_t attr_stride, uint32_t attr_bytes, int cur, int old);
+    void cap_after_head(int cur);
+    void cap_after_post_tile();
+    void cap_after_post();
 };
 
 }  // namespace onr

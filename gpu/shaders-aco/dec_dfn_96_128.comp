@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// rr2_decN_kernel_1: block C = 96, X = 128 (k8 path) and the decoder DFN head (see include/onr_block.glsl).
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "onr_common.glsl"
+#define ENC_C 96
+#define ENC_X 128
+#define ENC_K8 1
+#define DEC_DFN 1
+// Measured flow/lite path: use known FC1 row/tile indices directly.
+// Integer addresses and all floating-point operations remain identical.
+#if defined(ENC_F32) && ENC_F32 && defined(FLOW) && FLOW && defined(LT_EXP) && LT_EXP && defined(LT_RCP) && LT_RCP && defined(LT_HM) && LT_HM
+#define FC1_ROW_TILE 1
+#endif
+#include "onr_block.glsl"

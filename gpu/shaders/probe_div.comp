@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Probe: s / 255 for every s < 2^24, by the fp32 routine and by an fp64 division.
 #version 460
 #extension GL_GOOGLE_include_directive : require

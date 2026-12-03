@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Transformer block (FP16 WMMA) of one level: TensorOutput against the capture and ref-impl, in dB.
 #include <cmath>
 #include <cstdio>

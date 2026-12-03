@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2_decN_kernel_1: block C = 64, X = 64 (k8 path) and the decoder DFN head (see include/onr_block.glsl).
 #version 460
 #extension GL_GOOGLE_include_directive : require

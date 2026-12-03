@@ -1,0 +1,25 @@
+LIBRARY "openrr-amd.asi"
+EXPORTS
+    InitializeASI
+    OptiPluginInit
+    OnrRrGetApi
+    OnrRrSetFastMode
+    OnrRrGetFastMode
+    OnrRrSetFp8
+    OnrRrGetFp8
+    OnrRrGetGpuTiming
+    OnrRrGetDirectStatus
+    OnrRrDiagnostic
+    OnrRrNotifyD3d12ListReset
+    OnrRrNotifyD3d12ListReleased
+    OnrRrNotifyD3d12AllocatorReset
+    OnrRrNotifyD3d12AllocatorReleased
+    OnrRrNotifyVkCommandBuffersAllocated
+    OnrRrNotifyVkCommandBufferReset
+    OnrRrNotifyVkCommandBuffersFreed
+    OnrRrNotifyVkCommandPoolReset
+    OnrRrNotifyVkCommandPoolDestroyed
+    OnrRrNotifyVkDeviceDestroyed
+    OpenRR_IsInDirectRecord
+    rr_vk_load
+    rr_vk_use_loader

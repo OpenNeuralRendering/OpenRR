@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // WMMA throughput probe body (probe_rate_*.comp): each subgroup runs 8 independent accumulator chains of n
 // steps; the host times the dispatch. RATE_F32: fp32 accumulators; RATE_FP8: e4m3 operands, K = RATE_K.
 #extension GL_KHR_cooperative_matrix : require

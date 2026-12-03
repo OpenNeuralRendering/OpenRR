@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include <winver.h>
 #include "opennr_rr_api.h"
 
@@ -16,7 +16,7 @@ BEGIN
             VALUE "FileVersion", ONR_RR_RUNTIME_VERSION
             VALUE "ProductName", "OpenRR"
             VALUE "ProductVersion", ONR_RR_RUNTIME_VERSION
-            VALUE "LegalCopyright", "MIT"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Matheus Ferreira de Souza. GPL-3.0-or-later"
         END
     END
     BLOCK "VarFileInfo"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2_pooled_history2: 2x2 mean of the log-encoded history (R10G10B10A2) in linear space.
 #version 460
 #extension GL_GOOGLE_include_directive : require

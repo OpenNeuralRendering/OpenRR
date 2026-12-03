@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The denoised image of rr2_dec0_1 (DFNOutput, exposed colour) over the exposure, back in the game's colour space,
 // as rgba32f rows for the host to edit (FASE5-NR.md), or rgba16f (saturated at 65504) with half_out.
 #version 460

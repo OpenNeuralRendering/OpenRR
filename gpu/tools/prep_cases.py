@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Turn the stage B/C captures into flat case folders for the GPU harness (out/gpu-cases, never in git).
 
 Each case folder holds raw little-endian arrays (*.f16, *.f32, *.u32, *.u8) and a case.txt with one

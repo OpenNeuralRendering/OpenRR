@@ -1,0 +1,2 @@
+*.sh text eol=lf
+asi/build/mesa/capture.patch text eol=lf -whitespace

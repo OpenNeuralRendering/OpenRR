@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.24)
 project(opennr_rr LANGUAGES CXX)
 # A game may load its own older msvcp140.dll first (Alan Wake 2 ships 14.34): without this, std::mutex from a newer
@@ -7,23 +7,38 @@ add_compile_definitions(_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+add_compile_definitions(_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
 find_package(Vulkan REQUIRED)
 
 find_program(GLSLANG glslangValidator HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
-file(GLOB SHADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.comp)
-file(GLOB SHADER_INCLUDES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/include/*.glsl)
+# ONR_ACO_SET: TheAutomatic's kernels (gpu/shaders-aco, his fastmode-aco.cmake) for the offline ACO records on RX 9000; the
+# stage of that build ships as opennr-rr\shaders-aco. Off: the default set (gpu/shaders), compiled by the driver (LLPC).
+option(ONR_ACO_SET "build the ACO kernel set (gpu/shaders-aco)" OFF)
+if(ONR_ACO_SET)
+    set(SHADER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/shaders-aco)
+else()
+    set(SHADER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
+endif()
+file(GLOB SHADERS CONFIGURE_DEPENDS ${SHADER_SRC}/*.comp)
+file(GLOB SHADER_INCLUDES CONFIGURE_DEPENDS ${SHADER_SRC}/include/*.glsl)
 set(SPV_DIR ${CMAKE_BINARY_DIR}/shaders)
 set(SPVS)
 # what OpenNrRrRuntime.dll loads (fast mode only); the other kernels (k8, _x, _e, probes) stay for the harness
+file(STRINGS ${SHADER_SRC}.list PLAIN_RUNTIME_SHADERS REGEX "^[A-Za-z0-9_]+$")
 set(RUNTIME_SPVS)
-foreach(n ingest pack selftest selftest_tex pooled_history2 ae downsample downsample_tl post_tile dfn_export dfn_import)
+foreach(n ${PLAIN_RUNTIME_SHADERS})
     list(APPEND RUNTIME_SPVS ${SPV_DIR}/${n}.spv)
 endforeach()
 set(FLOW_KERNELS enc_stage_96_128_128 enc_stage_128_128_160 enc_stage_160_256_160 enc_stage_160_256_0 dec_up_160_256_160
     dec_dfn_160_256 dec_up_128_128_160 dec_dfn_128_128 dec_up_96_128_128 dec_dfn_96_128)
 # the user's "Fast mode" (docs/FASE24-FASTMODE.md): each listed kernel again with these defines, suffix _lt beside the file
 # it replaces. Engine::set_lite loads whichever exist, so removing a file from the stage stops the ladder at that cut.
-include(${CMAKE_CURRENT_SOURCE_DIR}/fastmode.cmake)
+if(ONR_ACO_SET)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/fastmode-aco.cmake)
+else()
+    include(${CMAKE_CURRENT_SOURCE_DIR}/fastmode.cmake)
+endif()
 # every kernel without FP8 products (RX 7000 probe, tools/rdna3probe): FP8QV off, LT_UP8 / LT_MI8 left out of the modes
 option(ONR_FP16_ONLY "kernels without FP8 cooperative matrices" OFF)
 # RX 7000 / RDNA 3.5 (shaders/include/onr_frag.glsl): single fragment elements moved in RDNA3's register layout
@@ -48,35 +63,41 @@ if(ONR_FP16_ONLY)
     get_cmake_property(vars VARIABLES)
     foreach(v ${vars})
         if(v MATCHES "^L[TX]_DEFS_")
-            list(REMOVE_ITEM ${v} LT_UP8=1 LT_MI8=1)
+            list(REMOVE_ITEM ${v} LT_UP8=1 LT_MI8=1 LT_MLP8=1 LT_MRG8=1 LT_EMB8=1 LT_QV8=1 LT_DFN8=1 LT_E8RAW=1 LT_VO8=1 LT_W1A8=1 LT_PV8=1 FP8QV=1 LT_W2_QK8=1 LT_W2_SYM=2 LT_W2_WOUT8=1 LT_W4_WOUT8=1 LT_XOUT_F32=1 W2_96UP=1 LT_ATTR_RCP=1 LT_POST_EXPO=1 LT_ATTR_E8=1 LT_ATTR_K32=1 LT_EMB_K32=1)
         endif()
     endforeach()
 endif()
 option(ONR_F_SYM "LT_SYM in the Legacy C = 32 kernels: the same output bits with fewer products" ON)
-# a define of the mode that changes what the engine launches, not only a kernel
-if("LT_ATTR_NODS2=1" IN_LIST LT_DEFS_enc0_attr)
-    add_compile_definitions(ONR_LT_NODS2=1)
-endif()
 function(lite_spv out_name src)
     set(spvl ${SPV_DIR}/${out_name}${LITE_SUFFIX}.spv)
     add_custom_command(OUTPUT ${spvl}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${SPV_DIR}
-        COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} ${ARGN} -I${CMAKE_CURRENT_SOURCE_DIR}/shaders/include -o ${spvl} ${src}
+        COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} ${ARGN} -I${SHADER_SRC}/include -o ${spvl} ${src}
         DEPENDS ${src} ${SHADER_INCLUDES} VERBATIM)
     set(LITE_SPVS ${LITE_SPVS} ${spvl} PARENT_SCOPE)
 endfunction()
 set(LITE_SUFFIX _lt)
 foreach(src ${SHADERS})
     get_filename_component(name ${src} NAME_WE)
-    if(DEFINED LX_DEFS_${name})   # network kernels only
+    if(DEFINED LX_DEFS_${name})
         set(lxd)
         foreach(x ${LX_DEFS_${name}})
             list(APPEND lxd -D${x})
         endforeach()
         set(LITE_SUFFIX _lx)
-        lite_spv(${name}_f ${src} -DENC_F32=1 ${lxd})
-        if(name STREQUAL "enc0_stage_32_64")
-            lite_spv(${name}_f_w ${src} -DENC_F32=1 -DATTR_WIDE=1 ${lxd})
+        if(name STREQUAL "enc0_attr")
+            lite_spv(enc0_attr_f ${src} -DENC_F32=1 ${lxd})
+            lite_spv(enc0_attr_f_w ${src} -DENC_F32=1 -DATTR_WIDE=1 ${lxd})
+            lite_spv(d3d_enc0_attr_f ${src} -DD3D_GUIDES=1 -DENC_F32=1 ${lxd})
+            lite_spv(d3d_enc0_attr_f_w ${src} -DD3D_GUIDES=1 -DENC_F32=1 -DATTR_WIDE=1 ${lxd})
+        else()
+            lite_spv(${name}_f ${src} -DENC_F32=1 ${lxd})
+            if(name STREQUAL "enc0_stage_32_64")
+                lite_spv(${name}_f_w ${src} -DENC_F32=1 -DATTR_WIDE=1 ${lxd})
+                if(ONR_ACO_SET)   # the K = 32 reset path belongs to the ACO set
+                    lite_spv(${name}_k32_f ${src} -DENC_F32=1 ${lxd} -DLT_EMB_K32=1)
+                endif()
+            endif()
         endif()
         set(LITE_SUFFIX _lt)
     endif()
@@ -104,6 +125,9 @@ foreach(src ${SHADERS})
             lite_spv(${name}_f ${src} -DENC_F32=1 ${ltd})
             if(name STREQUAL "enc0_stage_32_64")
                 lite_spv(${name}_f_w ${src} -DENC_F32=1 -DATTR_WIDE=1 ${ltd})
+                if(ONR_ACO_SET)   # the K = 32 reset path belongs to the ACO set
+                    lite_spv(${name}_k32_f ${src} -DENC_F32=1 ${ltd} -DLT_EMB_K32=1)
+                endif()
             endif()
             if(name IN_LIST F8_KERNELS AND NOT ONR_GFX11)
                 set(LITE_SUFFIX _l8)
@@ -124,7 +148,7 @@ foreach(src ${SHADERS})
     set(spv ${SPV_DIR}/${name}.spv)
     add_custom_command(OUTPUT ${spv}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${SPV_DIR}
-        COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -I${CMAKE_CURRENT_SOURCE_DIR}/shaders/include -o ${spv} ${src}
+        COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -I${SHADER_SRC}/include -o ${spv} ${src}
         DEPENDS ${src} ${SHADER_INCLUDES} VERBATIM)
     list(APPEND SPVS ${spv})
     # k8 network kernels also built with the exact scalar P.V chain (ENC_PVX), suffix _x
@@ -132,14 +156,14 @@ foreach(src ${SHADERS})
         set(spvx ${SPV_DIR}/${name}_x.spv)
         add_custom_command(OUTPUT ${spvx}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${SPV_DIR}
-            COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DENC_PVX=1 -I${CMAKE_CURRENT_SOURCE_DIR}/shaders/include -o ${spvx} ${src}
+            COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DENC_PVX=1 -I${SHADER_SRC}/include -o ${spvx} ${src}
             DEPENDS ${src} ${SHADER_INCLUDES} VERBATIM)
         list(APPEND SPVS ${spvx})
         # and with every product as the exact scalar HMMA chain (ENC_EXACT, validation only), suffix _e
         set(spve ${SPV_DIR}/${name}_e.spv)
         add_custom_command(OUTPUT ${spve}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${SPV_DIR}
-            COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DENC_EXACT=1 -I${CMAKE_CURRENT_SOURCE_DIR}/shaders/include -o ${spve} ${src}
+            COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DENC_EXACT=1 -I${SHADER_SRC}/include -o ${spve} ${src}
             DEPENDS ${src} ${SHADER_INCLUDES} VERBATIM)
         list(APPEND SPVS ${spve})
         # and the fast variant: fp32 accumulation over the whole K of each product (ENC_F32), suffix _f
@@ -152,7 +176,7 @@ foreach(src ${SHADERS})
         set(spvf ${SPV_DIR}/${name}_f.spv)
         add_custom_command(OUTPUT ${spvf}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${SPV_DIR}
-            COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DENC_F32=1 ${fsym} -I${CMAKE_CURRENT_SOURCE_DIR}/shaders/include -o ${spvf} ${src}
+            COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DENC_F32=1 ${fsym} -I${SHADER_SRC}/include -o ${spvf} ${src}
             DEPENDS ${src} ${SHADER_INCLUDES} VERBATIM)
         list(APPEND SPVS ${spvf})
         if(NOT name MATCHES "^enc_block_")
@@ -170,7 +194,7 @@ foreach(src ${SHADERS})
             set(spvl ${SPV_DIR}/${name}_fl.spv)
             add_custom_command(OUTPUT ${spvl}
                 COMMAND ${CMAKE_COMMAND} -E make_directory ${SPV_DIR}
-                COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DENC_F32=1 -DFLOW=1 -DFLOW_SLOT=${slot} -DFLOW_WAIT=${fw} -I${CMAKE_CURRENT_SOURCE_DIR}/shaders/include -o ${spvl} ${src}
+                COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DENC_F32=1 -DFLOW=1 -DFLOW_SLOT=${slot} -DFLOW_WAIT=${fw} -I${SHADER_SRC}/include -o ${spvl} ${src}
                 DEPENDS ${src} ${SHADER_INCLUDES} VERBATIM)
             list(APPEND SPVS ${spvl})
             list(APPEND RUNTIME_SPVS ${spvl})
@@ -182,7 +206,7 @@ foreach(src ${SHADERS})
         set(spvd ${SPV_DIR}/d3d_${name}.spv)
         add_custom_command(OUTPUT ${spvd}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${SPV_DIR}
-            COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DD3D_TEX=1 -DD3D_UAV=1 -I${CMAKE_CURRENT_SOURCE_DIR}/shaders/include -o ${spvd} ${src}
+            COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DD3D_TEX=1 -DD3D_UAV=1 -I${SHADER_SRC}/include -o ${spvd} ${src}
             DEPENDS ${src} ${SHADER_INCLUDES} VERBATIM)
         list(APPEND SPVS ${spvd})
         list(APPEND RUNTIME_SPVS ${spvd})
@@ -196,7 +220,7 @@ foreach(src ${SHADERS})
         endif()
         add_custom_command(OUTPUT ${spvd}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${SPV_DIR}
-            COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DD3D_GUIDES=1 -DENC_F32=1 -I${CMAKE_CURRENT_SOURCE_DIR}/shaders/include -o ${spvd} ${src}
+            COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DD3D_GUIDES=1 -DENC_F32=1 -I${SHADER_SRC}/include -o ${spvd} ${src}
             DEPENDS ${src} ${SHADER_INCLUDES} VERBATIM)
         list(APPEND SPVS ${spvd})
         list(APPEND RUNTIME_SPVS ${spvd})
@@ -206,7 +230,7 @@ foreach(src ${SHADERS})
         set(spvf ${SPV_DIR}/${name}_f.spv)
         add_custom_command(OUTPUT ${spvf}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${SPV_DIR}
-            COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DENC_F32=1 -I${CMAKE_CURRENT_SOURCE_DIR}/shaders/include -o ${spvf} ${src}
+            COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DENC_F32=1 -I${SHADER_SRC}/include -o ${spvf} ${src}
             DEPENDS ${src} ${SHADER_INCLUDES} VERBATIM)
         list(APPEND SPVS ${spvf})
         list(APPEND RUNTIME_SPVS ${spvf})
@@ -221,7 +245,7 @@ foreach(src ${SHADERS})
         set(spvw ${SPV_DIR}/${name}_f_w.spv)
         add_custom_command(OUTPUT ${spvw}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${SPV_DIR}
-            COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DENC_F32=1 -DATTR_WIDE=1 ${fsymw} -I${CMAKE_CURRENT_SOURCE_DIR}/shaders/include -o ${spvw} ${src}
+            COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DENC_F32=1 -DATTR_WIDE=1 ${fsymw} -I${SHADER_SRC}/include -o ${spvw} ${src}
             DEPENDS ${src} ${SHADER_INCLUDES} VERBATIM)
         list(APPEND SPVS ${spvw})
         list(APPEND RUNTIME_SPVS ${spvw})
@@ -229,7 +253,7 @@ foreach(src ${SHADERS})
             set(spvw ${SPV_DIR}/d3d_enc0_attr_f_w.spv)
             add_custom_command(OUTPUT ${spvw}
                 COMMAND ${CMAKE_COMMAND} -E make_directory ${SPV_DIR}
-                COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DD3D_GUIDES=1 -DENC_F32=1 -DATTR_WIDE=1 -I${CMAKE_CURRENT_SOURCE_DIR}/shaders/include -o ${spvw} ${src}
+                COMMAND ${GLSLANG} -V --target-env vulkan1.3 ${GLSL_EXTRA} -DD3D_GUIDES=1 -DENC_F32=1 -DATTR_WIDE=1 -I${SHADER_SRC}/include -o ${spvw} ${src}
                 DEPENDS ${src} ${SHADER_INCLUDES} VERBATIM)
             list(APPEND SPVS ${spvw})
             list(APPEND RUNTIME_SPVS ${spvw})
@@ -238,23 +262,37 @@ foreach(src ${SHADERS})
 endforeach()
 add_custom_target(shaders ALL DEPENDS ${SPVS} ${LITE_SPVS})
 
+# the DXIL half of every ELF pipeline (src/d3d12.cpp), built into the library
+find_program(DXC dxc HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
+set(NOP_INC ${CMAKE_BINARY_DIR}/gen/nop_cs.inc)
+add_custom_command(OUTPUT ${NOP_INC}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen
+    COMMAND ${DXC} -T cs_6_0 -E main -Qstrip_reflect -Qstrip_debug -Fo ${CMAKE_BINARY_DIR}/gen/nop_cs.cso ${CMAKE_CURRENT_SOURCE_DIR}/shaders/nop.hlsl
+    COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_BINARY_DIR}/gen/nop_cs.cso -DOUT=${NOP_INC} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/bin2inc.cmake
+    DEPENDS shaders/nop.hlsl cmake/bin2inc.cmake VERBATIM)
+add_custom_target(rt_nop DEPENDS ${NOP_INC})
+
 add_library(opennr_rr STATIC src/vk.cpp src/d3d12.cpp src/kernels.cpp src/weights.cpp src/engine.cpp)
-target_include_directories(opennr_rr PUBLIC include)
+target_include_directories(opennr_rr PUBLIC include PRIVATE ${CMAKE_BINARY_DIR}/gen)
 if(LT_ENGINE_DEEP)
     target_compile_definitions(opennr_rr PRIVATE ONR_LT_DEEP="${LT_ENGINE_DEEP}")
 endif()
 target_link_libraries(opennr_rr PUBLIC Vulkan::Vulkan d3d12 dxgi)
-add_dependencies(opennr_rr shaders)
+add_dependencies(opennr_rr shaders rt_nop)
 
 file(GLOB HARNESS_SRC CONFIGURE_DEPENDS harness/*.cpp)
-add_executable(opennr_rr_harness ${HARNESS_SRC})
-target_link_libraries(opennr_rr_harness PRIVATE opennr_rr d3d12 dxgi)
-target_compile_definitions(opennr_rr_harness PRIVATE ONR_SPV_DIR="${SPV_DIR}")
+if(HARNESS_SRC)
+    add_executable(opennr_rr_harness ${HARNESS_SRC})
+    target_link_libraries(opennr_rr_harness PRIVATE opennr_rr d3d12 dxgi)
+    target_compile_definitions(opennr_rr_harness PRIVATE ONR_SPV_DIR="${SPV_DIR}")
+    if(MSVC)
+        target_compile_options(opennr_rr_harness PRIVATE /W4 /permissive-)
+    endif()
+endif()
 
 if(MSVC)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
     target_compile_options(opennr_rr PRIVATE /W4 /permissive-)
-    target_compile_options(opennr_rr_harness PRIVATE /W4 /permissive-)
 endif()
 
 # runtime DLL (opennr_rr_api.h) and its D3D12 validation driver
@@ -262,17 +300,25 @@ add_library(OpenNrRrRuntime SHARED ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/src/ru
     ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/src/version.rc)
 target_include_directories(OpenNrRrRuntime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/include)
 target_link_libraries(OpenNrRrRuntime PRIVATE opennr_rr d3d12)
-add_executable(opennr_rr_validate ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/validate/main.cpp)
-target_include_directories(opennr_rr_validate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/include)
-target_link_libraries(opennr_rr_validate PRIVATE d3d12 dxgi)
-# and its Vulkan host driver (ABI 5): a device of its own made as a Vulkan game's, RecordVk on its command buffer
-add_executable(opennr_rr_validate_vk ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/validate/vk_main.cpp)
-target_include_directories(opennr_rr_validate_vk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/include)
-target_link_libraries(opennr_rr_validate_vk PRIVATE Vulkan::Vulkan)
 if(MSVC)
     target_compile_options(OpenNrRrRuntime PRIVATE /W4 /permissive-)
-    target_compile_options(opennr_rr_validate PRIVATE /W4 /permissive-)
-    target_compile_options(opennr_rr_validate_vk PRIVATE /W4 /permissive-)
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/validate/main.cpp")
+    add_executable(opennr_rr_validate ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/validate/main.cpp)
+    target_include_directories(opennr_rr_validate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/include)
+    target_link_libraries(opennr_rr_validate PRIVATE d3d12 dxgi)
+    if(MSVC)
+        target_compile_options(opennr_rr_validate PRIVATE /W4 /permissive-)
+    endif()
+endif()
+# and its Vulkan host driver (ABI 5): a device of its own made as a Vulkan game's, RecordVk on its command buffer
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/validate/vk_main.cpp")
+    add_executable(opennr_rr_validate_vk ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/validate/vk_main.cpp)
+    target_include_directories(opennr_rr_validate_vk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/include)
+    target_link_libraries(opennr_rr_validate_vk PRIVATE Vulkan::Vulkan)
+    if(MSVC)
+        target_compile_options(opennr_rr_validate_vk PRIVATE /W4 /permissive-)
+    endif()
 endif()
 
 # what ships: the DLL and the kernels it loads, in <build>/stage (OpenNrRrRuntime.dll, opennr-rr/shaders/*.spv)
@@ -283,3 +329,9 @@ add_custom_target(runtime_stage
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:OpenNrRrRuntime> ${STAGE_DIR}
     COMMAND ${CMAKE_COMMAND} -E copy ${RUNTIME_SPVS} ${LITE_SPVS} ${STAGE_DIR}/opennr-rr/shaders
     DEPENDS OpenNrRrRuntime shaders VERBATIM)
+
+# the OptiScaler plugin (any OptiScaler): openrr-amd.asi, MSVC build of asi/
+option(ONR_ASI "build openrr-amd.asi" OFF)
+if(ONR_ASI)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/../asi/CMakeLists.txt)
+endif()

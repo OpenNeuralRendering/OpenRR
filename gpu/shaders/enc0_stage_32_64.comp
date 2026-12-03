@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2_enc0 kernel, second half: dithered attribute tokens, embed MLP, block C = 32 (k8 path), DFN head and the enc0
 // DFN pooling; no PooledOutput (see include/onr_block.glsl and enc0_attr.comp).
 #version 460

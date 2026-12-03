@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Probe: per-lane element layout of the 16x16 fp16 cooperative matrices (accumulator, A, B). An accumulator
 // loaded from M (M[r][c] = 16 r + c) is copied element by element into an A and a B matrix, which are stored
 // row-major; each lane also writes the values of its elements, so the host sees (lane, element) -> (row, col).

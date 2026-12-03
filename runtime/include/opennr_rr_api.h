@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // OpenNR RR runtime (OpenNrRrRuntime.dll): C interface for a host that intercepts a game's Ray Reconstruction
 // (NGX DLSS-D) evaluate on D3D12. The network runs on a Vulkan device of its own on the game's adapter; the game's
 // textures reach it through shared D3D12 buffers and a shared fence.
@@ -66,8 +66,8 @@ extern "C" {
 #define ONR_RR_ABI_VERSION_4 4
 #define ONR_RR_ABI_VERSION_5 5
 
-#define ONR_RR_RUNTIME_VERSION "0.1.7"
-#define ONR_RR_RUNTIME_VERSION_RC 0, 1, 7, 0
+#define ONR_RR_RUNTIME_VERSION "0.1.8"
+#define ONR_RR_RUNTIME_VERSION_RC 0, 1, 8, 0
 
 enum OnrRrResult {
     ONR_RR_OK = 0,
@@ -75,6 +75,7 @@ enum OnrRrResult {
     ONR_RR_UNSUPPORTED = -2,   // GPU or nvngx_dlssd.dll not supported; GetLastError says why
     ONR_RR_FAILED = -3,
     ONR_RR_DEVICE_LOST = -4,
+    ONR_RR_BUSY = -5,          // all recording slots are in flight; frame was skipped (output not written)
 };
 
 enum OnrRrMode {
@@ -100,6 +101,14 @@ enum OnrRrBackendChoice {
     ONR_RR_BACKEND_CHOICE_AUTO = 0,   // D3D12 when the GPU check at Create passes, otherwise Vulkan
     ONR_RR_BACKEND_CHOICE_D3D12 = 1,  // the same, logged as asked for
     ONR_RR_BACKEND_CHOICE_VULKAN = 2,
+};
+
+// OnrRrCreateInfo.compiler: which kernel set the host wants on RX 9000. With the ACO set, Legacy (fast mode off) still
+// runs the default set through LLPC.
+enum OnrRrCompilerChoice {
+    ONR_RR_COMPILER_DEFAULT = 0,  // the ACO set on D3D12 when its files are there, else the default set (LLPC)
+    ONR_RR_COMPILER_ACO = 1,      // the ACO set when its files are there (D3D12 and Vulkan), else the default set
+    ONR_RR_COMPILER_LLPC = 2,     // the default set through the driver's compiler, as 0.1.7
 };
 
 enum OnrRrFrameFlags {
@@ -131,17 +140,22 @@ typedef struct OnrRrCreateInfo {
     uint32_t output_width, output_height;
     const wchar_t* dlssd_path;     // nvngx_dlssd.dll the weights are built from (read only, never loaded)
     const wchar_t* cache_dir;      // built weights and pipeline cache; null: %LOCALAPPDATA%\OpenNR\rr
-    const wchar_t* data_dir;       // folder holding shaders\; null: <runtime DLL folder>\opennr-rr
+    const wchar_t* data_dir;       // folder holding shaders\; null: <runtime DLL folder>\opennr-rr (or openrr-amd)
     const wchar_t* log_path;       // null: <runtime DLL folder>\opennr_rr.log
     // Optional tail (size may be ONR_RR_CREATE_INFO_SIZE_V1 without it: Vulkan backend)
     uint32_t backend;              // OnrRrBackendChoice
     // Optional tail (size may be ONR_RR_CREATE_INFO_SIZE_V2 without it): the game's Vulkan device (ABI 5). With it
     // d3d12_device and backend are not read and the frames go through RecordVk.
     const struct OnrRrVkDevice* vk_device;
+    // Optional tail (size may be ONR_RR_CREATE_INFO_SIZE_V3 without it): OnrRrCompilerChoice. The ACO set is
+    // data_dir\shaders-aco with its offline records in data_dir\aco\<gfx1200|gfx1201>. ONR_RR_COMPILER=aco|llpc overrides
+    // it. RX 7000 always runs shaders-gfx11. A runtime before 0.1.8 does not read it (LLPC).
+    uint32_t compiler;
 } OnrRrCreateInfo;
 
 #define ONR_RR_CREATE_INFO_SIZE_V1 ((uint32_t)offsetof(OnrRrCreateInfo, backend))
 #define ONR_RR_CREATE_INFO_SIZE_V2 ((uint32_t)offsetof(OnrRrCreateInfo, vk_device))
+#define ONR_RR_CREATE_INFO_SIZE_V3 ((uint32_t)offsetof(OnrRrCreateInfo, compiler))
 
 // The game's Vulkan device (ABI 5). Its instance must be Vulkan 1.3 or later and the device created with the create
 // info PrepareVkDevice gave; queue_family / queue_index: the queue FinishVkDevice named, which the host never uses.
@@ -157,15 +171,17 @@ typedef struct OnrRrVkDevice {
 
 // A texture of a Vulkan frame: OnrRrTexture.resource points to one (read during the call only), OnrRrTexture.state is
 // its VkImageLayout, left as it is. The NGX Vulkan resource's image view info, one mip level of one layer. With a view
-// the runtime may read the texture through it (a float format, or 8-bit unorm albedos, in a layout shader reads take)
-// and write the output through it (rgba16f, GENERAL, usage with STORAGE); otherwise it copies.
+// the runtime may read the texture through it (a linear float, SNORM, UNORM, sRGB, or depth format in a shader-readable
+// layout) and write the output through it (a supported linear format with formatless storage write, GENERAL layout, and
+// STORAGE usage); otherwise it copies. `usage` MUST be the effective VkImageUsageFlags of `view` (accounting for any
+// VkImageViewUsageCreateInfo restriction); pass 0 if the view's effective usage is unknown so the runtime copies.
 typedef struct OnrRrVkImage {
     uint64_t image;                // VkImage
     uint64_t view;                 // VkImageView of the format below, one aspect (may be 0)
     uint32_t format;               // VkFormat of the view (a depth format: its depth aspect is read)
     uint32_t width, height;        // of that mip level
     uint32_t mip, layer;
-    uint32_t usage;                // VkImageUsageFlags the host knows of (0: unknown, the view is not used)
+    uint32_t usage;                // Effective VkImageUsageFlags of `view` (0: unknown, the view is not used)
 } OnrRrVkImage;
 
 typedef struct OnrRrFrame {
@@ -235,9 +251,14 @@ typedef struct OnrRrInfo {
     // Optional tail (size may be ONR_RR_INFO_SIZE_V1; older runtimes leave it as it was)
     uint32_t backend;              // OnrRrBackend running now
     char backend_message[124];     // UTF-8: why D3D12 is not used (empty when it is, or when it was not asked for)
+    // Optional tail (size may be ONR_RR_INFO_SIZE_V2; older runtimes leave it as it was)
+    uint32_t compiler;             // the kernels in use: 0 the default set (LLPC), 1 the ACO set, 2 the ACO set with
+                                   // Legacy on the default set (LLPC, the same image and faster there)
+    char compiler_message[124];    // UTF-8: why the ACO set is not used (empty when it is)
 } OnrRrInfo;
 
 #define ONR_RR_INFO_SIZE_V1 ((uint32_t)offsetof(OnrRrInfo, backend))
+#define ONR_RR_INFO_SIZE_V2 ((uint32_t)offsetof(OnrRrInfo, compiler))
 
 typedef struct OnrRrApi {
     uint32_t abi_version;
@@ -337,13 +358,13 @@ typedef struct OnrRrApi5 {
 // OnrRrApi5.
 typedef int32_t (*PFN_OnrRrGetApi)(uint32_t abi_version, OnrRrApi* api);
 // exported by OpenNrRrRuntime.dll
-#ifdef ONR_RR_BUILDING
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
 __declspec(dllexport)
 #endif
 int32_t OnrRrGetApi(uint32_t abi_version, OnrRrApi* api);
 // exported beside it, resolved by name (an older DLL has none): the rate the display's NR delta history blends at
 // where the camera moves, 0..1, default 0.05 (FASE5-NR section 13). Before Record, on the render thread.
-#ifdef ONR_RR_BUILDING
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
 __declspec(dllexport)
 #endif
 int32_t OnrRrSetDeltaRate(void* context, float rate);
@@ -351,28 +372,111 @@ int32_t OnrRrSetDeltaRate(void* context, float rate);
 // recorded frame, keeping every history; the kernels are built on the first frame that asks. Get: 0 off, 1 on, 2 building,
 // 3 not available, 4 on at the experimental level. Before Record, on the render thread. on = 2 asks for the experimental
 // level on top of it (faster, a larger loss); a runtime without it, or a shader folder without its kernels, runs that as 1.
-#ifdef ONR_RR_BUILDING
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
 __declspec(dllexport)
 #endif
 int32_t OnrRrSetFastMode(void* context, int32_t on);
-#ifdef ONR_RR_BUILDING
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
 __declspec(dllexport)
 #endif
 int32_t OnrRrGetFastMode(void* context);
-// Experimental FP8, resolved by name as the two above (an older DLL has none): part of the fast mode's MLP (7 kernels,
-// C = 64..128) in e4m3 with an f32 sum, ~1-2.4% off the frame; very bright isolated points may change. Only with the fast mode on
-// (both its levels); Legacy ignores it. on: 0 off (the default, the same frames as without the call), 1 on. Takes effect on the
-// next recorded frame, keeping every history; the kernels are built on the first frame that asks with the mode built. Before
-// Record, on the render thread. Get: 0 off, 1 on, 2 building, 3 not available (no *_l8 kernels in the shader folder), 4 asked
-// and the mode is off (Legacy).
-#ifdef ONR_RR_BUILDING
+// Experimental FP8, resolved by name as the two above (an older DLL has none). Default kernels (LLPC): part of the fast
+// mode's MLP (7 kernels, C = 64..128) in e4m3 with an f32 sum (*_l8), ~1-2.4% off the frame; very bright isolated points may
+// change. Only with the fast mode on; Legacy ignores it. on: 0 off (the default, the same frames as without the call), 1 on.
+// Takes effect on the next recorded frame. ACO set (compiler 1): its New/Fast kernels are FP8 already, Set only records
+// the wish. Get: 0 off, 1 on, 2 building, 3 not available, 4 asked and the mode is off (Legacy).
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
 __declspec(dllexport)
 #endif
 int32_t OnrRrSetFp8(void* context, int32_t on);
-#ifdef ONR_RR_BUILDING
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
 __declspec(dllexport)
 #endif
 int32_t OnrRrGetFp8(void* context);
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
+__declspec(dllexport)
+#endif
+int32_t OnrRrGetGpuTiming(void* context, float* raw_last, float* raw_p50, float* raw_p95, float* clean_last, float* clean_avg);
+
+// Diagnostic status of Vulkan/D3D12 direct view paths and feature VRAM allocations (resolved via GetProcAddress).
+typedef struct OnrRrDirectStatus {
+    uint32_t size;                  // sizeof(OnrRrDirectStatus)
+    uint32_t direct_ok;             // 1 if direct view kernels passed self-test and are enabled
+    uint32_t direct_in_active;      // 1 if last recorded frame used direct input views (d3d_ae / d3d_enc0_attr_f)
+    uint32_t direct_out_active;     // 1 if last recorded frame wrote output directly (d3d_downsample / d3d_pack)
+    uint32_t direct_in_views_mask;  // bitmask of input guide slots (0..15) bound directly on the last frame
+    uint32_t direct_out_downsample; // 1 if d3d_downsample/d3d_downsample_tl wrote directly (no pack)
+    uint64_t self_vram_bytes;       // current live bytes allocated by this feature
+    uint64_t peak_self_vram_bytes;  // peak live bytes allocated by this feature
+    uint64_t guides_bytes;          // live bytes in guides[]
+    uint64_t out16_bytes;           // live bytes in out16
+    uint64_t vinput_bytes;          // live bytes in vinput/dinput
+    uint64_t voutput_bytes;         // live bytes in voutput/doutput
+    char fallback_in[128];          // UTF-8 reason if direct inputs fell back (empty when fully direct)
+    char fallback_out[128];         // UTF-8 reason if direct output fell back (empty when direct)
+    uint32_t sampler_ok;            // 1 if D3D12 hardware sampler path (post_f_lt) is active, or non-D3D12
+    uint32_t reserved_sampler;      // 0
+    char fallback_sampler[128];     // UTF-8 reason if D3D12 sampler fell back to manual post_f (empty when ok)
+} OnrRrDirectStatus;
+
+#define ONR_RR_DIRECT_STATUS_SIZE_V1 ((uint32_t)offsetof(OnrRrDirectStatus, sampler_ok))
+
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
+__declspec(dllexport)
+#endif
+int32_t OnrRrGetDirectStatus(void* context, OnrRrDirectStatus* out);
+/*
+ * Host command-recording lifecycle notifications (required for slot & resource retirement on
+ * Record / RecordPost / RecordVk when not using the ASI plugin's automatic API hooks):
+ * - D3D12: call OnrRrNotifyD3d12ListReset(list, allocator) when a command list is created or
+ *   Reset with an allocator, OnrRrNotifyD3d12AllocatorReset(allocator) after ID3D12CommandAllocator::Reset(),
+ *   and the corresponding Released functions when a command list or allocator is destroyed.
+ * - Vulkan: call OnrRrNotifyVkCommandBuffersAllocated / OnrRrNotifyVkCommandBufferReset /
+ *   OnrRrNotifyVkCommandBuffersFreed / OnrRrNotifyVkCommandPoolReset after the matching Vulkan calls,
+ *   and call OnrRrNotifyVkCommandPoolDestroyed / OnrRrNotifyVkDeviceDestroyed BEFORE the actual
+ *   vkDestroyCommandPool / vkDestroyDevice call (while the VkDevice handle is still valid for deferred
+ *   resource teardown).
+ */
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
+__declspec(dllexport)
+#endif
+void OnrRrNotifyD3d12ListReset(void* list, void* allocator);
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
+__declspec(dllexport)
+#endif
+void OnrRrNotifyD3d12ListReleased(void* list);
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
+__declspec(dllexport)
+#endif
+void OnrRrNotifyD3d12AllocatorReset(void* allocator);
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
+__declspec(dllexport)
+#endif
+void OnrRrNotifyD3d12AllocatorReleased(void* allocator);
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
+__declspec(dllexport)
+#endif
+void OnrRrNotifyVkCommandBuffersAllocated(void* device, void* pool, uint32_t count, void* const* cmds);
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
+__declspec(dllexport)
+#endif
+void OnrRrNotifyVkCommandBufferReset(void* cmd);
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
+__declspec(dllexport)
+#endif
+void OnrRrNotifyVkCommandBuffersFreed(void* device, void* pool, uint32_t count, void* const* cmds);
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
+__declspec(dllexport)
+#endif
+void OnrRrNotifyVkCommandPoolReset(void* device, void* pool);
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
+__declspec(dllexport)
+#endif
+void OnrRrNotifyVkCommandPoolDestroyed(void* device, void* pool);
+#if defined(ONR_RR_BUILDING) && !defined(ONR_RR_STATIC)
+__declspec(dllexport)
+#endif
+void OnrRrNotifyVkDeviceDestroyed(void* device);
 
 #ifdef __cplusplus
 }

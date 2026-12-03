@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The denoised-image hop of FASE5-NR.md on the captured sequence: the Engine recorded whole (record) and in two
 // halves with the image exported and imported between them, with no edit and with a constant tint, in the loop and
 // display modes. Checks, every frame:

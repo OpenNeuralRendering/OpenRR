@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2_downsample (3:2, static, HDR, no transparency): one OutputHistRes slice (log-encoded half RGB at
 // internal resolution) -> linear rgba16f output. Separable 5-tap fp16 filter with per-pass clamp to the
 // taps' min/max, log decode, divide by exposure, store rounded toward zero.

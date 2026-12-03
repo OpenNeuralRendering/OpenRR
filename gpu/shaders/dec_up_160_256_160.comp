@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2_decN_kernel_0: up from 160 channels + scaled skip, block C = 160, X = 256 (k8 path) (see include/onr_block.glsl).
 #version 460
 #extension GL_GOOGLE_include_directive : require

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // One subgroup per window (W1: C = 32, fast variant), included by onr_block_fast.glsl in place of its main. The
 // subgroup holds all 64 tokens: x^T as 4 token tiles x 2 channel tiles in registers. Per head, Q^T [32 dims][64 tokens]
 // stays in registers: it is the B operand of the own rows and, moved in registers (CPA, onr_frag.glsl), the A operand of

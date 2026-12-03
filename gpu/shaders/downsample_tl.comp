@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2_downsample_kernel_static_hdr (3:2, static, HDR, with the transparency layer): downsample.comp, then before the
 // divide by the exposure the layer is composited over the exposed image. The layer (render size, premultiplied RGBA)
 // is sampled bilinearly at the output pixel, accumulated in a history of its own at the output size (reprojected

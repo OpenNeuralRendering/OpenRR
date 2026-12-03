@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2 transformer block (TensorOutput only, no merge, no DFN): shifted 8x8 window attention with shared Q/K
 // projection and relative-position bias, cubic bit-trick softmax, MLP with the polynomial GELU, residuals
 // x + ls * branch in fp16. One workgroup (4 subgroups of 32) per window, FP16 WMMA; accumulators start from

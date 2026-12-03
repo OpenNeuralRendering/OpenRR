@@ -1,0 +1,231 @@
+# OpenRR: the menu's texts in 한국어. Copy it into openrr-amd\lang in the game's folder and set
+# [OpenRR] Language=ko in openrr-amd.ini (or pick it in the menu).
+#
+# The letters: msgid "@font" names a font file beside this file (fonts\NotoSansCJKsc-Regular.ttf of the
+# OpenRR language pack, SIL Open Font License 1.1); without it the Windows CJK fonts are used, and if
+# OptiScaler has no CJK TTFFontPath configured, the tab falls back to English until configured and restarted.
+
+msgid "@language"
+msgstr "한국어"
+
+msgid "@font"
+msgstr "fonts/NotoSansCJKsc-Regular.ttf"
+
+msgid "Status"
+msgstr "상태"
+
+msgid "OptiScaler Plugin API v3 (RegisterProvider) is unavailable. Please update to OptiScaler v0.10 nightly."
+msgstr "OptiScaler Plugin API v3(RegisterProvider)를 사용할 수 없습니다. OptiScaler v0.10 nightly로 업데이트하세요."
+
+msgid "OpenRR provider registration was disabled at startup ([OpenRR] Enabled = false). Enable it below and restart the game."
+msgstr "시작 시 OpenRR 공급자 등록이 비활성화되었습니다([OpenRR] Enabled = false). 아래에서 활성화한 뒤 게임을 재시작하세요."
+
+msgid "OpenRR could not register as an OptiScaler DLSSD provider. Check openrr-amd.log."
+msgstr "OpenRR를 OptiScaler DLSSD 공급자로 등록하지 못했습니다. openrr-amd.log를 확인하세요."
+
+msgid "Idle: waiting for the game to create a DLSS Ray Reconstruction feature."
+msgstr "대기 중: 게임에서 DLSS 레이 리컨스트럭션이 활성화되기를 기다리는 중입니다."
+
+msgid "Note: %s"
+msgstr "참고: %s"
+
+msgid "Ready"
+msgstr "준비 완료"
+
+msgid "Building network..."
+msgstr "네트워크 빌드 중..."
+
+msgid "Failed"
+msgstr "실패"
+
+msgid "Unknown"
+msgstr "알 수 없음"
+
+msgid "State: %s%s%s%s"
+msgstr "상태: %s%s%s%s"
+
+msgid "D3D12 Direct"
+msgstr "D3D12 다이렉트"
+
+msgid "Vulkan Native"
+msgstr "Vulkan 네이티브"
+
+msgid "Vulkan Bridge"
+msgstr "Vulkan 브리지"
+
+msgid "Backend: %s"
+msgstr "백엔드: %s"
+
+msgid "Backend note: %s"
+msgstr "백엔드 참고: %s"
+
+msgid "History sampler fallback active (manual post blend; check openrr-amd.log)"
+msgstr "히스토리 샘플러 폴백 활성 (수동 포스트 블렌딩; openrr-amd.log 확인)"
+
+msgid "Resolution: %ux%u -> %ux%u"
+msgstr "해상도: %ux%u -> %ux%u"
+
+msgid "GPU time (raw): %.2f ms (p50 %.2f ms, p95 %.2f ms)  |  Frames: %u"
+msgstr "GPU 시간 (원본): %.2f ms (p50 %.2f ms, p95 %.2f ms)  |  프레임: %u"
+
+msgid "Est. w/o async preemption: %.2f ms (avg %.2f ms)"
+msgstr "비동기 선점 제외 추정: %.2f ms (평균 %.2f ms)"
+
+msgid "Weights: %s"
+msgstr "모델 가중치: %s"
+
+msgid "Coexistence: dlssnr-amd.asi detected (Direct path active)"
+msgstr "공존: dlssnr-amd.asi 감지됨 (다이렉트 경로 활성)"
+
+msgid "Execution & Backend"
+msgstr "실행 및 백엔드"
+
+msgid "Enable OpenRR (Ray Reconstruction)"
+msgstr "OpenRR 활성화 (레이 리컨스트럭션)"
+
+msgid "Registers OpenRR as an OptiScaler Ray Reconstruction provider (restart required when toggling). Use OptiScaler's Upscalers -> RR Upscaler selector to switch providers live."
+msgstr "OpenRR를 OptiScaler 레이 리컨스트럭션 공급자로 등록합니다(전환 시 재시작 필요). 실시간 전환은 OptiScaler의 Upscalers -> RR Upscaler를 사용하세요."
+
+msgid "Auto (D3D12 Direct preferred)"
+msgstr "자동 (D3D12 다이렉트 우선)"
+
+msgid "D3D12 Backend"
+msgstr "D3D12 백엔드"
+
+msgid "Legacy"
+msgstr "레거시"
+
+msgid "New (recommended)"
+msgstr "표준 (권장)"
+
+msgid "Fast (experimental)"
+msgstr "고속 (실험적)"
+
+msgid "Network Mode"
+msgstr "네트워크 모드"
+
+msgid "New"
+msgstr "표준"
+
+msgid "Building fast kernels"
+msgstr "고속 커널 빌드 중"
+
+msgid "Fast kernels unavailable"
+msgstr "고속 커널 사용 불가"
+
+msgid "Runtime: %s"
+msgstr "런타임: %s"
+
+msgid "Auto (disable split when dlssnr-amd is present)"
+msgstr "자동 (dlssnr-amd 감지 시 분할 비활성화)"
+
+msgid "Off (never split command lists)"
+msgstr "끄기 (명령 목록 분할 안 함)"
+
+msgid "Coexist Split"
+msgstr "공존 분할 설정"
+
+msgid "Auto"
+msgstr "자동"
+
+msgid "Hardware Depth (NDC)"
+msgstr "하드웨어 깊이 (NDC)"
+
+msgid "Linear Depth"
+msgstr "선형 깊이"
+
+msgid "Depth Type"
+msgstr "깊이 유형"
+
+msgid "Shader Read Optimal"
+msgstr "셰이더 읽기 최적"
+
+msgid "General"
+msgstr "일반"
+
+msgid "Vulkan Input Layout"
+msgstr "Vulkan 입력 레이아웃"
+
+msgid "Re-init Upscaler"
+msgstr "업스케일러 재초기화"
+
+msgid "Recreates active upscalers so backend or depth changes take effect without restarting."
+msgstr "활성 업스케일러를 다시 생성하여 재시작 없이 백엔드 또는 깊이 변경 사항을 적용합니다."
+
+msgid "Re-init requested"
+msgstr "재초기화 요청됨"
+
+msgid "Guides"
+msgstr "가이드"
+
+msgid "Use Disocclusion Mask"
+msgstr "디소클루전 마스크 사용"
+
+msgid "Invert Disocclusion Mask"
+msgstr "디소클루전 마스크 반전"
+
+msgid "Clamp Disocclusion Mask (0..1)"
+msgstr "디소클루전 마스크 범위 제한 (0..1)"
+
+msgid "Disocclusion Mask Scale"
+msgstr "디소클루전 마스크 배율"
+
+msgid "Use SSS Guide (ColorBeforeFog)"
+msgstr "SSS 가이드 사용"
+
+msgid "Use Responsivity Mask"
+msgstr "응답도 마스크 사용"
+
+msgid "Use Color Before Transparency"
+msgstr "반투명 이전 색상 사용"
+
+msgid "Use Depth of Field Guide"
+msgstr "피사계 심도 (DoF) 가이드 사용"
+
+msgid "Use Reflection Motion Vectors"
+msgstr "반사 모션 벡터 사용"
+
+msgid "Use Transparency Layer Opacity & Motion"
+msgstr "반투명 레이어 불투명도 및 모션 사용"
+
+msgid "Language"
+msgstr "언어"
+
+msgid "openrr-amd\\lang\\<name>.txt; the file reloads when it changes."
+msgstr "openrr-amd\\lang\\<name>.txt 파일을 읽으며, 변경 시 자동으로 다시 로드됩니다."
+
+msgid "Updated OptiScaler.ini ([Menu] TTFFontPath). Restart the game to display non-Latin text."
+msgstr "OptiScaler.ini 글꼴 설정이 업데이트되었습니다. 게임을 재시작하면 적용됩니다."
+
+msgid "OptiScaler's built-in font has Latin glyphs only. Configure [Menu] TTFFontPath in OptiScaler.ini and restart to display this language."
+msgstr "OptiScaler 기본 글꼴은 영문만 지원합니다. 한국어를 표시하려면 글꼴을 설정한 뒤 게임을 재시작하세요."
+
+msgid "Configure CJK Font in OptiScaler.ini"
+msgstr "OptiScaler.ini에 한글 글꼴 설정"
+
+msgid "No CJK font file found in openrr-amd\\lang\\fonts or C:\\Windows\\Fonts."
+msgstr "openrr-amd\\lang\\fonts 또는 C:\\Windows\\Fonts에서 한글 글꼴 파일을 찾을 수 없습니다."
+
+msgid "Could not write OptiScaler.ini. Check file permissions."
+msgstr "OptiScaler.ini에 쓸 수 없습니다. 파일 권한을 확인하세요."
+
+msgid "Kernels"
+msgstr "커널"
+
+msgid "LLPC (as OpenRR 0.1.7)"
+msgstr "LLPC (OpenRR 0.1.7과 동일)"
+
+msgid "ACO (RX 9000, default)"
+msgstr "ACO (RX 9000, 기본)"
+
+msgid "ACO is the default and needs openrr-amd\\shaders-aco and openrr-amd\\aco; without them, on RX 7000 and on Vulkan, LLPC runs. Legacy always runs LLPC (the same image, faster there). Takes effect when the feature is created again (Re-init Upscaler)."
+msgstr "기본값인 ACO에는 openrr-amd\\shaders-aco 및 openrr-amd\\aco가 필요합니다. 없으면, 그리고 RX 7000과 Vulkan에서는 LLPC로 실행됩니다. 레거시는 항상 LLPC로 실행됩니다(같은 이미지, 더 빠름). 기능을 다시 만들면 적용됩니다(Upscaler 다시 초기화)."
+
+msgid "ACO (Legacy: LLPC)"
+msgstr "ACO(레거시: LLPC)"
+
+msgid "Kernels: %s"
+msgstr "커널: %s"
+
+msgid "ACO not used: %s"
+msgstr "ACO 미사용: %s"

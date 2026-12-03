@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Single elements of the 16x16 fp16 fragments, wave32 (lane l, h = l / 16). The kernels name elements in "row order":
 // 8 values per lane, rows 8 h .. 8 h + 7 of column l % 16. On RDNA4 an accumulator and a B operand hold exactly that, and
 // an A operand its transpose, so a copy element by element moves a whole matrix.

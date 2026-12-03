@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Texture filtering done by hand so it matches the reference GPU: clamp addressing, texel coordinate
 // u*w - 0.5 with the fraction rounded to 8 bits, exact blend, fp16 textures return an fp16 (RN) value.
 // All of it is exact without fp64 (fp64 is slow on consumer RDNA). The AMD sampler is not usable for

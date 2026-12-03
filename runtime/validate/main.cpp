@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Drives OpenNrRrRuntime.dll through its D3D12 path as a game would: the scene's guides as D3D12 textures,
 // RecordInputs on one list, Enqueue between two ExecuteCommandLists, RecordOutput on the second, and compares each
 // frame's output texture with the output NGX produced for the same frame in a capture.
@@ -12,20 +12,25 @@
 // GetHopTiming and D3D12 timestamps around the host's lists, in QueryPerformanceCounter ticks).
 // ONR_VALIDATE_BACKEND=auto|d3d12|vulkan: the backend asked for at Create (default vulkan). With the D3D12 backend
 // (ABI 4) the frame is one Record on the game's list (a hop: Record, the host's list, RecordPost on the second list).
+// ONR_VALIDATE_D3D12_DEBUG=1: the D3D12 debug layer (2: also GPU-based validation, under which ELF kernels write nothing),
+// every message counted by text and printed at exit (`d3d12 debug:` lines); ONR_VALIDATE_D3D12_DENY=id,id,... drops those ids.
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <d3d12.h>
+#include <d3d12sdklayers.h>
 #include <dxgi1_6.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <map>
+#include <mutex>
 #include <cmath>
 #include <cstdio>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -36,12 +41,52 @@
 
 namespace {
 
+std::map<std::string, int> g_dbg;
+std::mutex g_dbg_m;
+
+void debug_layer() {
+    const char* e = getenv("ONR_VALIDATE_D3D12_DEBUG");
+    if (!e || !atoi(e)) return;
+    ID3D12Debug1* d = nullptr;
+    if (FAILED(D3D12GetDebugInterface(IID_PPV_ARGS(&d)))) throw std::runtime_error("D3D12GetDebugInterface failed");
+    d->EnableDebugLayer();
+    if (atoi(e) >= 2) d->SetEnableGPUBasedValidation(TRUE);
+    d->Release();
+}
+
+bool debug_messages(ID3D12Device* dev) {
+    ID3D12InfoQueue1* iq = nullptr;
+    if (!getenv("ONR_VALIDATE_D3D12_DEBUG") || FAILED(dev->QueryInterface(IID_PPV_ARGS(&iq)))) return false;
+    std::vector<D3D12_MESSAGE_ID> deny;
+    for (const char* p = getenv("ONR_VALIDATE_D3D12_DENY"); p && *p; p = strchr(p, ',') ? strchr(p, ',') + 1 : nullptr)
+        deny.push_back(D3D12_MESSAGE_ID(atoi(p)));
+    if (!deny.empty()) {
+        D3D12_INFO_QUEUE_FILTER flt{};
+        flt.DenyList.NumIDs = UINT(deny.size());
+        flt.DenyList.pIDList = deny.data();
+        iq->PushStorageFilter(&flt);
+    }
+    DWORD cookie = 0;
+    auto cb = [](D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY sev, D3D12_MESSAGE_ID id, LPCSTR text, void*) {
+        std::lock_guard<std::mutex> l(g_dbg_m);
+        ++g_dbg["sev " + std::to_string(int(sev)) + " id " + std::to_string(int(id)) + ": " + text];
+    };
+    return SUCCEEDED(iq->RegisterMessageCallback(cb, D3D12_MESSAGE_CALLBACK_FLAG_NONE, nullptr, &cookie));
+}
+
+void debug_report() {
+    std::lock_guard<std::mutex> l(g_dbg_m);
+    int n = 0;
+    for (auto& [t, c] : g_dbg) printf("d3d12 debug: %dx %s\n", c, t.c_str()), n += c;
+    printf("d3d12 debug: %d messages\n", n);
+}
+
 void hr_check(HRESULT hr, const char* what) {
     if (FAILED(hr)) throw std::runtime_error(std::string(what) + " failed");
 }
 
 std::vector<uint8_t> read_file(const std::wstring& p) {
-    std::ifstream f(p, std::ios::binary);
+    std::ifstream f(std::filesystem::path(p), std::ios::binary);
     if (!f) throw std::runtime_error("cannot read a scene file");
     return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), {});
 }
@@ -106,6 +151,76 @@ double uf_val(uint32_t v, int n) {
     return e ? std::ldexp(double(m | 1u << n), int(e) - 15 - n) : std::ldexp(double(m), -14 - n);
 }
 
+struct StagedDataDir {
+    std::wstring data_dir;
+    std::wstring cache_dir;
+    std::filesystem::path temp_root;
+
+    StagedDataDir(const wchar_t* orig_data, const wchar_t* env_cache, const char* env_aco) {
+        if (env_cache && *env_cache) cache_dir = env_cache;
+        const char* env_rm_spv = getenv("ONR_TEST_REMOVE_SPV");
+        const bool need_stage = (env_aco && *env_aco) || (env_rm_spv && *env_rm_spv);
+        if (!need_stage) {
+            data_dir = orig_data ? orig_data : L"";
+            return;
+        }
+        wchar_t tmp[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmp);
+        wchar_t tag[96] = {};
+        swprintf_s(tag, L"openrr_val_stage_%lu_%llu", GetCurrentProcessId(), GetTickCount64());
+        temp_root = std::filesystem::path(tmp) / tag;
+        std::filesystem::create_directories(temp_root);
+        const std::filesystem::path src_data(orig_data);
+        for (const wchar_t* sub : {L"shaders", L"shaders-gfx11", L"aco"}) {
+            if (std::filesystem::exists(src_data / sub)) {
+                std::filesystem::copy(src_data / sub, temp_root / sub,
+                                      std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing);
+            }
+        }
+        if (env_aco && *env_aco) {
+            std::filesystem::path aco_src(env_aco);
+            std::filesystem::remove_all(temp_root / "aco");
+            if (std::filesystem::exists(aco_src)) {
+                for (const char* tgt : {"gfx1201", "gfx1200"}) {
+                    const auto dst = temp_root / "aco" / tgt / "openrr-d3d12-v1";
+                    std::filesystem::create_directories(dst.parent_path());
+                    std::filesystem::copy(aco_src, dst,
+                                          std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing);
+                }
+            }
+        }
+        if (env_rm_spv && *env_rm_spv) {
+            std::string list(env_rm_spv);
+            size_t pos = 0;
+            while (pos < list.size()) {
+                size_t comma = list.find(',', pos);
+                if (comma == std::string::npos) comma = list.size();
+                std::string name = list.substr(pos, comma - pos);
+                if (!name.empty()) {
+                    for (const wchar_t* sub : {L"shaders", L"shaders-gfx11"}) {
+                        std::error_code ec;
+                        std::filesystem::remove(temp_root / sub / name, ec);
+                    }
+                }
+                pos = comma + 1;
+            }
+        }
+        if (cache_dir.empty()) {
+            const auto cdir = temp_root / "cache";
+            std::filesystem::create_directories(cdir);
+            cache_dir = cdir.wstring();
+        }
+        data_dir = temp_root.wstring();
+    }
+
+    ~StagedDataDir() {
+        if (!temp_root.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(temp_root, ec);
+        }
+    }
+};
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -134,6 +249,7 @@ int wmain(int argc, wchar_t** argv) {
 
         HMODULE dll = LoadLibraryW(argv[1]);
         if (!dll) throw std::runtime_error("cannot load the runtime DLL");
+        if (auto vk_load = reinterpret_cast<void(*)()>(GetProcAddress(dll, "rr_vk_load"))) vk_load();
         auto get = reinterpret_cast<PFN_OnrRrGetApi>(GetProcAddress(dll, "OnrRrGetApi"));
         OnrRrApi4 a4{};
         OnrRrApi3& a3 = a4.v3;
@@ -144,17 +260,46 @@ int wmain(int argc, wchar_t** argv) {
             if (get(ONR_RR_ABI_VERSION_3, &a2.v1)) throw std::runtime_error("OnrRrGetApi");
         }
         OnrRrApi& api = a2.v1;
+        // ONR_VALIDATE_NO_NOTIFY=1: a host without the lifecycle calls (our OptiScaler, 0.1.7 hosts)
+        auto sym = [&](const char* n) { return getenv("ONR_VALIDATE_NO_NOTIFY") ? FARPROC(nullptr) : GetProcAddress(dll, n); };
+        auto note_list_reset = reinterpret_cast<void (*)(void*, void*)>(sym("OnrRrNotifyD3d12ListReset"));
+        auto note_list_released = reinterpret_cast<void (*)(void*)>(sym("OnrRrNotifyD3d12ListReleased"));
+        auto note_alloc_reset = reinterpret_cast<void (*)(void*)>(sym("OnrRrNotifyD3d12AllocatorReset"));
+        auto note_alloc_released = reinterpret_cast<void (*)(void*)>(sym("OnrRrNotifyD3d12AllocatorReleased"));
+        auto reset_pair = [&](ID3D12CommandAllocator* a, ID3D12GraphicsCommandList* l) {
+            hr_check(a->Reset(), "allocator reset");
+            if (note_alloc_reset) note_alloc_reset(a);
+            hr_check(l->Reset(a, nullptr), "list reset");
+            if (note_list_reset) note_list_reset(l, a);
+        };
         const bool half = getenv("ONR_VALIDATE_HALF") != nullptr;
         const int copies = getenv("ONR_VALIDATE_COPIES") ? std::max(0, atoi(getenv("ONR_VALIDATE_COPIES"))) : 1;
 
         IDXGIFactory6* fac = nullptr;
         hr_check(CreateDXGIFactory2(0, IID_PPV_ARGS(&fac)), "CreateDXGIFactory2");
         IDXGIAdapter1* ad = nullptr;
-        hr_check(fac->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&ad)), "adapter");
+        const wchar_t* gpu_filter = _wgetenv(L"ONR_GPU_NAME");
+        for (UINT i = 0;; ++i) {
+            IDXGIAdapter1* cand = nullptr;
+            if (fac->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&cand)) == DXGI_ERROR_NOT_FOUND)
+                break;
+            DXGI_ADAPTER_DESC1 d{};
+            cand->GetDesc1(&d);
+            if (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) { cand->Release(); continue; }
+            if (gpu_filter && *gpu_filter) {
+                if (wcsstr(d.Description, gpu_filter)) { ad = cand; break; }
+            } else if (d.VendorId == 0x1002) {
+                ad = cand; break;
+            }
+            cand->Release();
+        }
+        if (!ad) hr_check(fac->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&ad)), "adapter");
         DXGI_ADAPTER_DESC1 add;
         ad->GetDesc1(&add);
         ID3D12Device* dev = nullptr;
+        debug_layer();
         hr_check(D3D12CreateDevice(ad, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)), "D3D12CreateDevice");
+        const bool dbg = debug_messages(dev);
         printf("D3D12 adapter: %ls\n", add.Description);
         LUID luid = dev->GetAdapterLuid();
         char err[512] = {};
@@ -172,6 +317,7 @@ int wmain(int argc, wchar_t** argv) {
         for (int i = 0; i < 5; ++i) {
             hr_check(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&al[i])), "allocator");
             hr_check(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al[i], nullptr, IID_PPV_ARGS(&cl[i])), "list");
+            if (note_list_reset) note_list_reset(cl[i], al[i]);
             cl[i]->Close();
         }
         ID3D12Fence* fence = nullptr;
@@ -259,7 +405,12 @@ int wmain(int argc, wchar_t** argv) {
         Tex zt = make_tex(RW, RH, DXGI_FORMAT_R16_FLOAT, 2, D3D12_RESOURCE_FLAG_NONE, SRV);
         Tex tmv = getenv("ONR_VALIDATE_TLMV") ? make_tex(OW, OH, DXGI_FORMAT_R16G16_FLOAT, 4, D3D12_RESOURCE_FLAG_NONE, SRV) : Tex{};
         UINT64 up_stride = ((UINT64(RW) * 8 + 255) & ~255ull) * RH;
-        ID3D12Resource* upload = make_buf(up_stride * 11, D3D12_HEAP_TYPE_UPLOAD);
+        // a game dump's scene (tools/rrdump.py) may also have ColorBeforeTransparency and the SSS guide, per frame
+        struct X { const wchar_t* dir; DXGI_FORMAT f; UINT bpp; Tex t; };
+        X xs[2] = {{L"color_before_transparency", DXGI_FORMAT_R16G16B16A16_FLOAT, 8}, {L"sss_guide", DXGI_FORMAT_R16_FLOAT, 2}};
+        for (auto& x : xs)
+            if (GetFileAttributesW((scene + L"\\" + x.dir).c_str()) != INVALID_FILE_ATTRIBUTES) x.t = make_tex(RW, RH, x.f, x.bpp, D3D12_RESOURCE_FLAG_NONE, SRV);
+        ID3D12Resource* upload = make_buf(up_stride * 13, D3D12_HEAP_TYPE_UPLOAD);
         UINT opitch = OW * out.bpp;
         ID3D12Resource* rb = make_buf(UINT64(opitch) * OH, D3D12_HEAP_TYPE_READBACK);
         Tex hop = make_tex(RW, RH, half ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT, half ? 8 : 16, D3D12_RESOURCE_FLAG_NONE,
@@ -296,8 +447,10 @@ int wmain(int argc, wchar_t** argv) {
         const uint32_t choice = !be ? ONR_RR_BACKEND_CHOICE_VULKAN : !_stricmp(be, "d3d12") ? ONR_RR_BACKEND_CHOICE_D3D12
                                 : !_stricmp(be, "auto")                       ? ONR_RR_BACKEND_CHOICE_AUTO
                                                                               : ONR_RR_BACKEND_CHOICE_VULKAN;
+        const StagedDataDir staged(argv[2], _wgetenv(L"ONR_CACHE_DIR"), getenv("ONR_ACO_DIR"));
+        const wchar_t* log_path_env = _wgetenv(L"ONR_LOG_PATH");
         OnrRrCreateInfo ci{sizeof ci, faithful ? uint32_t(ONR_RR_MODE_FAITHFUL) : uint32_t(ONR_RR_MODE_FAST), dev, RW, RH, OW, OH, argv[3],
-                           nullptr, argv[2], nullptr, choice};
+                           staged.cache_dir.empty() ? nullptr : staged.cache_dir.c_str(), staged.data_dir.c_str(), log_path_env, choice};
         void* ctx = nullptr;
         if (api.Create(&ci, &ctx)) {
             api.GetLastError(err, sizeof err);
@@ -306,12 +459,6 @@ int wmain(int argc, wchar_t** argv) {
         auto set_fast = reinterpret_cast<int32_t (*)(void*, int32_t)>(GetProcAddress(dll, "OnrRrSetFastMode"));
         auto get_fast = reinterpret_cast<int32_t (*)(void*)>(GetProcAddress(dll, "OnrRrGetFastMode"));
         if (getenv("ONR_VALIDATE_FAST") && set_fast) set_fast(ctx, atoi(getenv("ONR_VALIDATE_FAST")) == 2 ? 2 : 1);
-        // ONR_VALIDATE_FP8=1: FP8 (OnrRrSetFp8) from the start, waited for after the network is ready;
-        // ONR_VALIDATE_FP8_FLIP=n: flipped every n frames (on first), ONR_VALIDATE_FP8_AT=n: asked at frame n and waited for there
-        auto set_f8 = reinterpret_cast<int32_t (*)(void*, int32_t)>(GetProcAddress(dll, "OnrRrSetFp8"));
-        auto get_f8 = reinterpret_cast<int32_t (*)(void*)>(GetProcAddress(dll, "OnrRrGetFp8"));
-        const bool f8_start = getenv("ONR_VALIDATE_FP8") && atoi(getenv("ONR_VALIDATE_FP8")) && set_f8;
-        if (f8_start) set_f8(ctx, 1);
         // ONR_VALIDATE_IDLE=1: a second context that never records, so two networks live in the process
         void* idle = nullptr;
         if (getenv("ONR_VALIDATE_IDLE")) {
@@ -354,6 +501,7 @@ int wmain(int argc, wchar_t** argv) {
             hr_check(dev->CreateCommandQueue(&cqd, IID_PPV_ARGS(&q2)), "queue (second)");
             hr_check(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(&sal)), "allocator (second)");
             hr_check(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, sal, nullptr, IID_PPV_ARGS(&scl)), "list (second)");
+            if (note_list_reset) note_list_reset(scl, sal);
             scl->Close();
             hr_check(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&sfence)), "fence (second)");
             for (int i = 0; i < 8; ++i) stex[i] = make_tex(SW, SH, gs[i].f, gs[i].bpp, gs[i].fl, SRV);
@@ -395,8 +543,7 @@ int wmain(int argc, wchar_t** argv) {
         // the host's hop, recorded: the image buffer -> texture -> buffer on the same queue (cl[2], closed)
         auto hop_lists = [&](const OnrRrDenoisedImage& im) {
             auto* buf = static_cast<ID3D12Resource*>(im.buffer);
-            al[2]->Reset();
-            cl[2]->Reset(al[2], nullptr);
+            reset_pair(al[2], cl[2]);
             auto tr = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b2) {
                 D3D12_RESOURCE_BARRIER t{D3D12_RESOURCE_BARRIER_TYPE_TRANSITION};
                 t.Transition = {r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a, b2};
@@ -453,8 +600,7 @@ int wmain(int argc, wchar_t** argv) {
                 erb = make_buf(bytes, D3D12_HEAP_TYPE_READBACK), eup = make_buf(bytes, D3D12_HEAP_TYPE_UPLOAD);
             }
             auto copy = [&](ID3D12Resource* dst, ID3D12Resource* src) {
-                al[2]->Reset();
-                cl[2]->Reset(al[2], nullptr);
+                reset_pair(al[2], cl[2]);
                 cl[2]->CopyBufferRegion(dst, 0, src, 0, bytes);
                 cl[2]->Close();
                 ID3D12CommandList* l = cl[2];
@@ -564,8 +710,7 @@ int wmain(int argc, wchar_t** argv) {
             api.GetInfo(sc, &si);
             if (si.state == ONR_RR_STATE_FAILED) throw std::runtime_error(std::string("second feature failed: ") + si.message);
             const int k = s_cycle & 1, sf = int(si.frames % uint32_t(nframes));
-            sal->Reset();
-            scl->Reset(sal, nullptr);
+            reset_pair(sal, scl);
             for (int i = 0; i < 8; ++i) {
                 wchar_t p[MAX_PATH];
                 swprintf_s(p, L"%s\\%s\\%04d.raw", scene.c_str(), gs[i].dir, sf);
@@ -664,8 +809,7 @@ int wmain(int argc, wchar_t** argv) {
         uint32_t main_logged = 0;
         auto run_frame = [&](int f, bool upload_guides = true) {
             // guides into the textures
-            al[0]->Reset();
-            cl[0]->Reset(al[0], nullptr);
+            reset_pair(al[0], cl[0]);
             for (int i = 0; i < 8 && upload_guides; ++i) {
                 wchar_t p[MAX_PATH];
                 swprintf_s(p, L"%s\\%s\\%04d.raw", scene.c_str(), gs[i].dir, f);
@@ -764,6 +908,27 @@ int wmain(int argc, wchar_t** argv) {
                 std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
                 cl[0]->ResourceBarrier(1, &b);
             }
+            bool xon[2] = {};
+            for (int k = 0; k < 2; ++k) {
+                if (!xs[k].t.res) continue;
+                wchar_t p[MAX_PATH];
+                swprintf_s(p, L"%s\\%s\\%04d.raw", scene.c_str(), xs[k].dir, f);
+                if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) continue;
+                xon[k] = true;
+                if (!upload_guides) continue;
+                auto d = read_file(p);
+                const UINT pitch = (RW * xs[k].bpp + 255) & ~255u;
+                for (UINT y = 0; y < RH; ++y) memcpy(um + up_stride * (11 + k) + UINT64(y) * pitch, d.data() + size_t(y) * RW * xs[k].bpp, size_t(RW) * xs[k].bpp);
+                D3D12_RESOURCE_BARRIER b{D3D12_RESOURCE_BARRIER_TYPE_TRANSITION};
+                b.Transition = {xs[k].t.res, 0, SRV, D3D12_RESOURCE_STATE_COPY_DEST};
+                cl[0]->ResourceBarrier(1, &b);
+                D3D12_TEXTURE_COPY_LOCATION dst{xs[k].t.res, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
+                D3D12_TEXTURE_COPY_LOCATION src{upload, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
+                src.PlacedFootprint = {up_stride * (11 + k), {xs[k].f, RW, RH, 1, pitch}};
+                cl[0]->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+                std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+                cl[0]->ResourceBarrier(1, &b);
+            }
             // the game's evaluate: first half, between, second half
             size_t at = fr0;
             for (int k = 0; k <= f; ++k) at = js.find("\"jitter\"", at + 1);
@@ -778,9 +943,13 @@ int wmain(int argc, wchar_t** argv) {
             fr.mv_scale_x = float(mvs[0]), fr.mv_scale_y = float(mvs[1]);
             for (int i = 0; i < 16; ++i) fr.world_to_view[i] = float(w2v[i]), fr.view_to_clip[i] = float(v2c[i]);
             if (!rst.empty() && rst[0] != 0) fr.flags |= ONR_RR_FRAME_RESET;
+            // a game dump: the host's flags as recorded (depth kind, packed roughness...)
+            if (auto fl = json_list(js, at, "flags"); !fl.empty()) fr.flags |= uint32_t(fl[0]);
             OnrRrTexture* t[8] = {&fr.color, &fr.diffuse_albedo, &fr.specular_albedo, &fr.normals, &fr.roughness, &fr.depth, &fr.motion,
                                   &fr.specular_hit_distance};
             for (int i = 0; i < 8; ++i) *t[i] = OnrRrTexture{tex[i].res, uint32_t(SRV), 0, 0};
+            if (xon[0]) fr.color_before_transparency = OnrRrTexture{xs[0].t.res, uint32_t(SRV), 0, 0};
+            if (xon[1]) fr.sss_guide = OnrRrTexture{xs[1].t.res, uint32_t(SRV), 0, 0};
             // ONR_VALIDATE_DM=1 / ONR_VALIDATE_SSS=1: the roughness texture (R16F) also given as the disocclusion mask /
             // the SSS guide (they run; NGX has no capture with them to compare)
             if (getenv("ONR_VALIDATE_DM")) fr.disocclusion_mask = OnrRrTexture{tex[4].res, uint32_t(SRV), 0, 0};
@@ -850,8 +1019,7 @@ int wmain(int argc, wchar_t** argv) {
                 }
                 cl[0]->EndQuery(ph, D3D12_QUERY_TYPE_TIMESTAMP, 1);
                 cl[0]->Close();
-                al[1]->Reset();
-                cl[1]->Reset(al[1], nullptr);
+                reset_pair(al[1], cl[1]);
                 cl[1]->EndQuery(ph, D3D12_QUERY_TYPE_TIMESTAMP, 2);
                 if (job) {
                     hop_lists(im);
@@ -916,8 +1084,7 @@ int wmain(int argc, wchar_t** argv) {
 
             }
             cl[0]->Close();
-            al[1]->Reset();
-            cl[1]->Reset(al[1], nullptr);
+            reset_pair(al[1], cl[1]);
             cl[1]->EndQuery(ph, D3D12_QUERY_TYPE_TIMESTAMP, 2);
             if (api.RecordOutput(ctx, job, cl[1])) throw std::runtime_error("RecordOutput");
             cl[1]->EndQuery(ph, D3D12_QUERY_TYPE_TIMESTAMP, 3);
@@ -938,8 +1105,7 @@ int wmain(int argc, wchar_t** argv) {
             } else {
                 uint32_t exported = 0, format = 0;
                 for (int i : {3, 4}) {
-                    al[i]->Reset();
-                    cl[i]->Reset(al[i], nullptr);
+                    reset_pair(al[i], cl[i]);
                     cl[i]->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, i == 3 ? 0 : 3);
                     if (i == 4) cl[i]->ResolveQueryData(qh, D3D12_QUERY_TYPE_TIMESTAMP, 0, 4, qrb, 0);
                     cl[i]->Close();
@@ -1003,12 +1169,6 @@ int wmain(int argc, wchar_t** argv) {
             if (std::chrono::steady_clock::now() - t0 > std::chrono::minutes(5)) throw std::runtime_error("network not ready after 5 minutes");
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
         }
-        // with the fast mode asked too, the FP8 kernels are built right after its own, on the builder the first network
-        // frame started: wait here without recording (a repeated frame 0 would shift the engine's frame parity)
-        if (f8_start && get_f8) {
-            while (get_f8(ctx) == 2) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            printf("fp8 state %d\n", get_f8(ctx));
-        }
         printf("network ready after %.1f s (weights: %s)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
                info.weights_source);
         // ONR_VALIDATE_FAST=1: the runtime's fast mode (OnrRrSetFastMode) from the start, built with the network;
@@ -1019,15 +1179,11 @@ int wmain(int argc, wchar_t** argv) {
         // ONR_VALIDATE_FAST_LEVEL=2: the level FAST_AT and FAST_FLIP ask for (2 is the experimental one); ONR_VALIDATE_FAST=2 too
         const int fast_level = getenv("ONR_VALIDATE_FAST_LEVEL") ? atoi(getenv("ONR_VALIDATE_FAST_LEVEL"))
                                : getenv("ONR_VALIDATE_FAST") && atoi(getenv("ONR_VALIDATE_FAST")) == 2 ? 2 : 1;
-        const int f8_flip = getenv("ONR_VALIDATE_FP8_FLIP") ? atoi(getenv("ONR_VALIDATE_FP8_FLIP")) : 0;
-        const int f8_at = getenv("ONR_VALIDATE_FP8_AT") ? atoi(getenv("ONR_VALIDATE_FP8_AT")) : -1;
         auto fast_sync = [&](int f) {
             if (fast_flip && set_fast && f % fast_flip == 0) set_fast(ctx, (f / fast_flip) % 2 == 0 ? fast_level : 0);
             if (f == fast_at && set_fast) {
                 set_fast(ctx, fast_level);
             }
-            if (f8_flip && set_f8 && f % f8_flip == 0) set_f8(ctx, (f / f8_flip) % 2 == 0 ? 1 : 0);
-            if (f == f8_at && set_f8) set_f8(ctx, 1);
         };
         printf("frame  PSNR dB  equal %%   GPU ms (ingest + network + pack)  output hash\n");
         int bad = 0;
@@ -1040,12 +1196,10 @@ int wmain(int argc, wchar_t** argv) {
                 while (get_fast(ctx) == 2) std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 printf("fast mode ready %.2f s after it was asked for (state %d)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - fast_t0).count(), get_fast(ctx));
             }
-            if (f == f8_at && get_f8) {
-                // the build starts on a frame with the mode built: frames go on until then, so wait for state 2 to end
-                while (get_f8(ctx) == 2) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                printf("fp8 ready %.2f s after it was asked for (state %d)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - fast_t0).count(), get_f8(ctx));
-            }
             api.GetInfo(ctx, &info);
+            if (info.state == ONR_RR_STATE_FAILED) throw std::runtime_error(std::string("runtime failed: ") + info.message);
+            if (getenv("ONR_VALIDATE_FAST") && get_fast && get_fast(ctx) == 3)
+                throw std::runtime_error("fast mode failed (GetFastMode=3)");
             uint16_t* m = nullptr;
             rb->Map(0, nullptr, reinterpret_cast<void**>(&m));
             wchar_t p[MAX_PATH];
@@ -1056,7 +1210,7 @@ int wmain(int argc, wchar_t** argv) {
             else ref.assign(size_t(opitch) * OH, 0), memcpy(ref.data(), m, ref.size());
             const uint16_t* r = reinterpret_cast<const uint16_t*>(ref.data());
             double se = 0, peak = 0;
-            size_t n = 0, eq = 0;
+            size_t n = 0, eq = 0, non_finite = 0;
             uint64_t hash = 1469598103934665603ull;
             if (re9) {
                 // the R9G9B9E5 words: the output's own, or the rgba16f output's encoding (reference)
@@ -1065,12 +1219,14 @@ int wmain(int argc, wchar_t** argv) {
                     uint32_t e = m32[k];
                     if (re9 == 2) {
                         const float c[3] = {h2f(m[4 * k]), h2f(m[4 * k + 1]), h2f(m[4 * k + 2])};
+                        if (!std::isfinite(c[0]) || !std::isfinite(c[1]) || !std::isfinite(c[2])) non_finite++;
                         e = rgb9e5_of(c);
                     }
                     hash = (hash ^ e) * 1099511628211ull;
                     for (int ch = 0; ch < 3; ++ch) {
                         double u = rgb9e5_ch(e, ch), v = h2f(r[4 * k + ch]);
-                        se += (u - v) * (u - v), peak = std::max(peak, std::fabs(v)), ++n, eq += f2h_exact(u) == r[4 * k + ch];
+                        if (!std::isfinite(u) || !std::isfinite(v)) non_finite++;
+                        else se += (u - v) * (u - v), peak = std::max(peak, std::fabs(v)), ++n, eq += f2h_exact(u) == r[4 * k + ch];
                     }
                 }
             } else
@@ -1078,19 +1234,23 @@ int wmain(int argc, wchar_t** argv) {
                     hash = (hash ^ m[i]) * 1099511628211ull;
                     if (i % 4 == 3) continue;
                     double u = h2f(m[i]), v = h2f(r[i]);
-                    se += (u - v) * (u - v), peak = std::max(peak, std::fabs(v)), ++n, eq += m[i] == r[i];
+                    if (!std::isfinite(u) || !std::isfinite(v)) non_finite++;
+                    else se += (u - v) * (u - v), peak = std::max(peak, std::fabs(v)), ++n, eq += m[i] == r[i];
                 }
             rb->Unmap(0, nullptr);
-            double db = se > 0 ? 10 * std::log10(peak * peak / (se / double(n))) : 999;
+            double db = (non_finite == 0 && n > 0 && std::isfinite(se) && std::isfinite(peak) && se >= 0.0)
+                            ? (se > 0.0 ? (peak > 0.0 ? 10 * std::log10(peak * peak / (se / double(n))) : 0.0) : 999.0)
+                            : 0.0;
+            if (!std::isfinite(db)) db = 0.0;
             lo = std::min(lo, db), hi = std::max(hi, db);
-            printf("%5d  %7.2f  %7.3f  %7.2f  %016llx\n", f, db, 100.0 * double(eq) / double(n), info.gpu_ms_last, (unsigned long long)hash);
+            printf("%5d  %7.2f  %7.3f  %7.2f  %016llx\n", f, db, n ? 100.0 * double(eq) / double(n) : 0.0, info.gpu_ms_last, (unsigned long long)hash);
             // ONR_VALIDATE_DUMP=<prefix>: every frame's output, rgba16f rows, as <prefix><frame>.raw
             if (const char* dp = getenv("ONR_VALIDATE_DUMP")) {
                 char fn[512];
                 snprintf(fn, sizeof fn, "%s%04d.raw", dp, f);
                 if (FILE* df = fopen(fn, "wb")) rb->Map(0, nullptr, reinterpret_cast<void**>(&m)), fwrite(m, 1, size_t(opitch) * OH, df), rb->Unmap(0, nullptr), fclose(df);
             }
-            bad += db < 45;
+            bad += !(db >= 45.0) || non_finite > 0;
         }
         printf("PSNR %.2f .. %.2f dB over %d frames%s\n", lo, hi, nframes, bad ? " (some below 45 dB)" : "");
         // ONR_VALIDATE_LOOP=n: the last frame n more times without new guides, for the GPU time at a steady clock (the
@@ -1104,7 +1264,6 @@ int wmain(int argc, wchar_t** argv) {
             const int ldn = ldc ? atoi(ldc + 1) : 0;
             record_cpu = 0, record_n = 0;
             for (int i = 0, n = atoi(lp); i < n; ++i) {
-                if (fast_flip || f8_flip) fast_sync(nframes + i);   // the flips go on through the loop
                 if (cycle) run_frame(i % nframes);
                 else run_frame(nframes - 1, false);
                 if (ldn && (i + 1) % ldn == 0) {
@@ -1117,6 +1276,9 @@ int wmain(int argc, wchar_t** argv) {
                 }
             }
             api.GetInfo(ctx, &info);
+            if (info.state == ONR_RR_STATE_FAILED) throw std::runtime_error(std::string("runtime failed: ") + info.message);
+            if (getenv("ONR_VALIDATE_FAST") && get_fast && get_fast(ctx) == 3)
+                throw std::runtime_error("fast mode failed (GetFastMode=3)");
             printf("loop of %s frames: GPU %.2f ms (average of the last 64: %.2f ms)\n", lp, info.gpu_ms_last, info.gpu_ms_average);
             // the hops the runtime still keeps (its last 16, less the ones whose submits it has not read back yet)
             double sum[7] = {};
@@ -1176,15 +1338,28 @@ int wmain(int argc, wchar_t** argv) {
             if (enqueue_n) printf("Enqueue on the CPU: %.3f ms mean over %d calls\n", enqueue_cpu / enqueue_n, enqueue_n);
         }
         upload->Unmap(0, nullptr);
+        wait_gpu();
+        for (int i = 0; i < 5; ++i) {
+            al[i]->Reset();
+            if (note_alloc_reset) note_alloc_reset(al[i]);
+            if (note_list_released) note_list_released(cl[i]);
+            if (note_alloc_released) note_alloc_released(al[i]);
+        }
         if (idle) api.Destroy(idle);
         if (second_on) {
             if (s_maker.joinable()) s_maker.join();
+            wait_second();
+            sal->Reset();
+            if (note_alloc_reset) note_alloc_reset(sal);
+            if (note_list_released) note_list_released(scl);
+            if (note_alloc_released) note_alloc_released(sal);
             if (void* sc = s_ctx.load()) api.Destroy(sc);
             printf("second feature: %u network frames over %d cycles%s\n", s_net, s_cycle + 1, solo ? " (main lists not run)" : "");
         }
         if (slog) fclose(slog);
         if (mlog) fclose(mlog);
         api.Destroy(ctx);
+        if (dbg) debug_report();
         return bad ? 1 : 0;
     } catch (const std::exception& e) {
         printf("ERROR: %s\n", e.what());

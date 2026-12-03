@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2 auto exposure, pass 2 (one workgroup): mean luma -> exposure (fp16, toward zero), exposure block
 // {exp, exp_prev, 1/exp, clamp(log2(exp/exp_prev), -6, 6)/6}; clears next frame's accumulator.
 #version 460

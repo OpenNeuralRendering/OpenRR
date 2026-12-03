@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// rr2_decN_kernel_0: up from 96 channels + scaled skip, block C = 64, X = 64 (k8 path) (see include/onr_block.glsl).
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "onr_common.glsl"
+#define ENC_C 64
+#define ENC_X 64
+#define ENC_K8 1
+#define DEC_UP 1
+#define ENC_CP 96
+// W2_SL=64 FP8 MLP: Mesa's full unroll of 4 fat slices bloats exec +42%; keep it rolled.
+#if defined(LT_MLP8)
+#define MLP_SLICE_LOOP [[dont_unroll]]
+#endif
+#include "onr_block.glsl"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Experiment: the block's first products (Q = x in_a^T, V = x in_b^T) on FP8 WMMA. Both operands are E4M3:
 // the weights exactly (they are fp16(e4m3(w))), the arena activations after mapping the sm_86 codes with
 // exponent field 0 ((1 + m/8) 2^-7, normals there) onto OCP E4M3 subnormals: exact for even m, nearest-even

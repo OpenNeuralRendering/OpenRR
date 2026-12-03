@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Shared declarations for the OpenNR-Denoiser kernels. Every buffer is reached by device address
 // from the push constants; arithmetic that must match the reference bit for bit is `precise`.
 #extension GL_EXT_buffer_reference : require

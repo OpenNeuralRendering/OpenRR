@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Network kernels besides the enc2..enc5 stages: enc1 (input merge), decN_0 (up + skip), decN_1 (decoder DFN),
 // the dec0_1 head; and a whole frame on the GPU from the captured enc0 outputs (run_chain), every kernel fed
 // by our own previous outputs, compared stage by stage with the capture and at the end with the final output.

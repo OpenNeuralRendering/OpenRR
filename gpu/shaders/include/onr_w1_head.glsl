@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // One attention head of the W1 body (onr_block_w1.glsl), hd in scope: once in its loop, or once per head with hd a
 // constant (LT_FAR1), so each head keeps only its own key tiles.
         uint wq = hd * 32u * ENC_C;

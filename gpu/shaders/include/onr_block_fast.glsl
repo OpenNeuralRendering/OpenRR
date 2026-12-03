@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Runtime path of onr_block.glsl (k8, every product on WMMA); same arithmetic as the reference body there
 // (ENC_F32: the fast variant, fp32 accumulation over the whole K of each product, no 8-K rounding),
 // organised for latency: subgroup s owns the 16 tokens 16 s .. 16 s + 15 of the window and does every

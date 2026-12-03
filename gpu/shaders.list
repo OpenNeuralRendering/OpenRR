@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Plain runtime shaders of the default set (gpu/shaders, LLPC), compiled without extra variant defines
+ingest
+pack
+selftest
+selftest_tex
+pooled_history2
+ae
+downsample
+downsample_tl
+post_tile
+dfn_export
+dfn_import
+clear_range

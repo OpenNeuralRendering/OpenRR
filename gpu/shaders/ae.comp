@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2 auto exposure in one dispatch: ae_sum's blocks, then the last block to finish does ae_final and clears the
 // accumulator for the next frame (no fill and no barrier before the next frame's blocks)
 #version 460

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // rr2 (preset F) weights rebuilt from the player's nvngx_dlssd.dll, in the logical order the kernels read
 // (FASE3A section 2, ref-impl/weights.py). All matrices and vectors are fp16 bit patterns.
 #pragma once

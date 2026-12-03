@@ -1,0 +1,231 @@
+# OpenRR: the menu's texts in 日本語. Copy it into openrr-amd\lang in the game's folder and set
+# [OpenRR] Language=ja in openrr-amd.ini (or pick it in the menu).
+#
+# The letters: msgid "@font" names a font file beside this file (fonts\NotoSansCJKsc-Regular.ttf of the
+# OpenRR language pack, SIL Open Font License 1.1); without it the Windows CJK fonts are used, and if
+# OptiScaler has no CJK TTFFontPath configured, the tab falls back to English until configured and restarted.
+
+msgid "@language"
+msgstr "日本語"
+
+msgid "@font"
+msgstr "fonts/NotoSansCJKsc-Regular.ttf"
+
+msgid "Status"
+msgstr "状態"
+
+msgid "OptiScaler Plugin API v3 (RegisterProvider) is unavailable. Please update to OptiScaler v0.10 nightly."
+msgstr "OptiScaler Plugin API v3（RegisterProvider）が利用できません。OptiScaler v0.10 nightly に更新してください。"
+
+msgid "OpenRR provider registration was disabled at startup ([OpenRR] Enabled = false). Enable it below and restart the game."
+msgstr "起動時に OpenRR プロバイダー登録が無効でした（[OpenRR] Enabled = false）。下で有効化してゲームを再起動してください。"
+
+msgid "OpenRR could not register as an OptiScaler DLSSD provider. Check openrr-amd.log."
+msgstr "OpenRR を OptiScaler DLSSD プロバイダーとして登録できませんでした。openrr-amd.log を確認してください。"
+
+msgid "Idle: waiting for the game to create a DLSS Ray Reconstruction feature."
+msgstr "待機中：ゲーム側で DLSS レイ再構成が有効になるのを待っています。"
+
+msgid "Note: %s"
+msgstr "補足：%s"
+
+msgid "Ready"
+msgstr "準備完了"
+
+msgid "Building network..."
+msgstr "ネットワーク構築中..."
+
+msgid "Failed"
+msgstr "失敗"
+
+msgid "Unknown"
+msgstr "不明"
+
+msgid "State: %s%s%s%s"
+msgstr "状態：%s%s%s%s"
+
+msgid "D3D12 Direct"
+msgstr "D3D12 ダイレクト"
+
+msgid "Vulkan Native"
+msgstr "Vulkan ネイティブ"
+
+msgid "Vulkan Bridge"
+msgstr "Vulkan ブリッジ"
+
+msgid "Backend: %s"
+msgstr "バックエンド：%s"
+
+msgid "Backend note: %s"
+msgstr "バックエンド補足：%s"
+
+msgid "History sampler fallback active (manual post blend; check openrr-amd.log)"
+msgstr "履歴サンプラーがフォールバック中（手動ポスト合成；openrr-amd.log を確認）"
+
+msgid "Resolution: %ux%u -> %ux%u"
+msgstr "解像度：%ux%u -> %ux%u"
+
+msgid "GPU time (raw): %.2f ms (p50 %.2f ms, p95 %.2f ms)  |  Frames: %u"
+msgstr "GPU 時間（生計測）：%.2f ms（p50 %.2f ms、p95 %.2f ms） |  フレーム数：%u"
+
+msgid "Est. w/o async preemption: %.2f ms (avg %.2f ms)"
+msgstr "非同期プリエンプション除外推定：%.2f ms（平均 %.2f ms）"
+
+msgid "Weights: %s"
+msgstr "モデル重み：%s"
+
+msgid "Coexistence: dlssnr-amd.asi detected (Direct path active)"
+msgstr "共存：dlssnr-amd.asi を検出（ダイレクトパス有効）"
+
+msgid "Execution & Backend"
+msgstr "実行とバックエンド"
+
+msgid "Enable OpenRR (Ray Reconstruction)"
+msgstr "OpenRR（レイ再構成）を有効化"
+
+msgid "Registers OpenRR as an OptiScaler Ray Reconstruction provider (restart required when toggling). Use OptiScaler's Upscalers -> RR Upscaler selector to switch providers live."
+msgstr "OpenRR を OptiScaler のレイ再構成プロバイダーとして登録します（切替時は再起動が必要）。リアルタイム切替は OptiScaler の Upscalers -> RR Upscaler を使用してください。"
+
+msgid "Auto (D3D12 Direct preferred)"
+msgstr "自動（D3D12 ダイレクト優先）"
+
+msgid "D3D12 Backend"
+msgstr "D3D12 バックエンド"
+
+msgid "Legacy"
+msgstr "レガシー"
+
+msgid "New (recommended)"
+msgstr "標準（推奨）"
+
+msgid "Fast (experimental)"
+msgstr "高速（実験的）"
+
+msgid "Network Mode"
+msgstr "ネットワークモード"
+
+msgid "New"
+msgstr "標準"
+
+msgid "Building fast kernels"
+msgstr "高速カーネルを構築中"
+
+msgid "Fast kernels unavailable"
+msgstr "高速カーネル利用不可"
+
+msgid "Runtime: %s"
+msgstr "ランタイム：%s"
+
+msgid "Auto (disable split when dlssnr-amd is present)"
+msgstr "自動（dlssnr-amd 検出時は分割を無効化）"
+
+msgid "Off (never split command lists)"
+msgstr "オフ（コマンドリストを分割しない）"
+
+msgid "Coexist Split"
+msgstr "共存時分割設定"
+
+msgid "Auto"
+msgstr "自動"
+
+msgid "Hardware Depth (NDC)"
+msgstr "ハードウェア深度（NDC）"
+
+msgid "Linear Depth"
+msgstr "線形深度"
+
+msgid "Depth Type"
+msgstr "深度タイプ"
+
+msgid "Shader Read Optimal"
+msgstr "シェーダー読取最適"
+
+msgid "General"
+msgstr "汎用"
+
+msgid "Vulkan Input Layout"
+msgstr "Vulkan 入力レイアウト"
+
+msgid "Re-init Upscaler"
+msgstr "アップスケーラーを再初期化"
+
+msgid "Recreates active upscalers so backend or depth changes take effect without restarting."
+msgstr "実行中のアップスケーラーを再作成し、再起動せずにバックエンドや深度の変更を反映します。"
+
+msgid "Re-init requested"
+msgstr "再初期化を要求しました"
+
+msgid "Guides"
+msgstr "ガイド"
+
+msgid "Use Disocclusion Mask"
+msgstr "ディソクルージョンマスクを使用"
+
+msgid "Invert Disocclusion Mask"
+msgstr "ディソクルージョンマスクを反転"
+
+msgid "Clamp Disocclusion Mask (0..1)"
+msgstr "ディソクルージョンマスクを 0..1 に制限"
+
+msgid "Disocclusion Mask Scale"
+msgstr "ディソクルージョンマスク倍率"
+
+msgid "Use SSS Guide (ColorBeforeFog)"
+msgstr "SSS ガイドを使用"
+
+msgid "Use Responsivity Mask"
+msgstr "レスポンシビティマスクを使用"
+
+msgid "Use Color Before Transparency"
+msgstr "半透明適用前カラーを使用"
+
+msgid "Use Depth of Field Guide"
+msgstr "被写界深度ガイド（DoF）を使用"
+
+msgid "Use Reflection Motion Vectors"
+msgstr "反射モーションベクターを使用"
+
+msgid "Use Transparency Layer Opacity & Motion"
+msgstr "半透明レイヤー不透明度・モーションを使用"
+
+msgid "Language"
+msgstr "言語"
+
+msgid "openrr-amd\\lang\\<name>.txt; the file reloads when it changes."
+msgstr "openrr-amd\\lang\\<name>.txt を読み込みます。ファイル変更時は自動再読込されます。"
+
+msgid "Updated OptiScaler.ini ([Menu] TTFFontPath). Restart the game to display non-Latin text."
+msgstr "OptiScaler.ini のフォント設定を更新しました。ゲームを再起動すると反映されます。"
+
+msgid "OptiScaler's built-in font has Latin glyphs only. Configure [Menu] TTFFontPath in OptiScaler.ini and restart to display this language."
+msgstr "OptiScaler の内蔵フォントは英語のみ対応です。日本語を表示するにはフォントを設定して再起動してください。"
+
+msgid "Configure CJK Font in OptiScaler.ini"
+msgstr "OptiScaler.ini に日本語フォントを設定"
+
+msgid "No CJK font file found in openrr-amd\\lang\\fonts or C:\\Windows\\Fonts."
+msgstr "openrr-amd\\lang\\fonts または C:\\Windows\\Fonts に日本語フォントが見つかりません。"
+
+msgid "Could not write OptiScaler.ini. Check file permissions."
+msgstr "OptiScaler.ini に書き込めませんでした。ファイルの権限を確認してください。"
+
+msgid "Kernels"
+msgstr "カーネル"
+
+msgid "LLPC (as OpenRR 0.1.7)"
+msgstr "LLPC（OpenRR 0.1.7 と同じ）"
+
+msgid "ACO (RX 9000, default)"
+msgstr "ACO（RX 9000、既定）"
+
+msgid "ACO is the default and needs openrr-amd\\shaders-aco and openrr-amd\\aco; without them, on RX 7000 and on Vulkan, LLPC runs. Legacy always runs LLPC (the same image, faster there). Takes effect when the feature is created again (Re-init Upscaler)."
+msgstr "既定の ACO には openrr-amd\\shaders-aco と openrr-amd\\aco が必要です。ない場合、RX 7000 と Vulkan では LLPC で動作します。レガシーは常に LLPC で動作します（同じ画像で、こちらが速い）。機能の再作成後に反映されます（Upscaler を再初期化）。"
+
+msgid "ACO (Legacy: LLPC)"
+msgstr "ACO（レガシー: LLPC）"
+
+msgid "Kernels: %s"
+msgstr "カーネル: %s"
+
+msgid "ACO not used: %s"
+msgstr "ACO 未使用: %s"
