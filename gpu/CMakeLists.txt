@@ -261,6 +261,10 @@ foreach(src ${SHADERS})
     endif()
 endforeach()
 add_custom_target(shaders ALL DEPENDS ${SPVS} ${LITE_SPVS})
+# no kernel may mix saturating and plain FP8 conversions: LLPC misplaces the MODE.FP16_OVFL writes of such a kernel
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_custom_command(TARGET shaders POST_BUILD
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/../tools/fp8_mix_check.py ${SPV_DIR} VERBATIM)
 
 # the DXIL half of every ELF pipeline (src/d3d12.cpp), built into the library
 find_program(DXC dxc HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)

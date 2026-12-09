@@ -456,6 +456,35 @@ int wmain(int argc, wchar_t** argv) {
             api.GetLastError(err, sizeof err);
             throw std::runtime_error(std::string("Create: ") + err);
         }
+        // ONR_VALIDATE_CFMT / ONR_VALIDATE_DFMT / ONR_VALIDATE_MVFMT=<DXGI format>: colour / depth / motion vectors in a
+        // format the runtime does not read (89, R10G10B10_XR_BIAS_A2, for example); the first Record must refuse the frame
+        // with ONR_RR_UNSUPPORTED and no job. Nothing is uploaded or submitted.
+        if (const char* fe[3] = {getenv("ONR_VALIDATE_CFMT"), getenv("ONR_VALIDATE_DFMT"), getenv("ONR_VALIDATE_MVFMT")}; fe[0] || fe[1] || fe[2]) {
+            OnrRrFrame fr{};
+            fr.size = sizeof fr;
+            fr.render_width = RW, fr.render_height = RH;
+            OnrRrTexture* t[3] = {&fr.color, &fr.depth, &fr.motion};
+            const int slot[3] = {0, 5, 6};
+            Tex odd[3]{};
+            for (int i = 0; i < 3; ++i) {
+                if (fe[i]) odd[i] = make_tex(RW, RH, DXGI_FORMAT(atoi(fe[i])), 4, D3D12_RESOURCE_FLAG_NONE, SRV);
+                *t[i] = OnrRrTexture{fe[i] ? odd[i].res : tex[slot[i]].res, uint32_t(SRV), 0, 0};
+            }
+            fr.output = OnrRrTexture{out.res, uint32_t(out_state), 0, 0};
+            uint32_t now = ONR_RR_BACKEND_VULKAN;
+            if (a4.GetBackend) a4.GetBackend(ctx, &now);
+            void* job = nullptr;
+            const int32_t rc = now == ONR_RR_BACKEND_D3D12 ? a4.Record(ctx, &fr, cl[0], 0, nullptr, &job) : api.RecordInputs(ctx, &fr, cl[0], &job);
+            api.GetLastError(err, sizeof err);
+            const bool ok = rc == ONR_RR_UNSUPPORTED && !job && strstr(err, "which is not read");
+            printf("format refusal (colour %s, depth %s, motion vectors %s; %s): rc %d, %s -> %s\n", fe[0] ? fe[0] : "-", fe[1] ? fe[1] : "-",
+                   fe[2] ? fe[2] : "-", now == ONR_RR_BACKEND_D3D12 ? "Record" : "RecordInputs", rc, err, ok ? "OK" : "FAIL");
+            for (auto& o : odd)
+                if (o.res) o.res->Release();
+            api.Destroy(ctx);
+            if (dbg) debug_report();
+            return ok ? 0 : 1;
+        }
         auto set_fast = reinterpret_cast<int32_t (*)(void*, int32_t)>(GetProcAddress(dll, "OnrRrSetFastMode"));
         auto get_fast = reinterpret_cast<int32_t (*)(void*)>(GetProcAddress(dll, "OnrRrGetFastMode"));
         if (getenv("ONR_VALIDATE_FAST") && set_fast) set_fast(ctx, atoi(getenv("ONR_VALIDATE_FAST")) == 2 ? 2 : 1);
@@ -939,6 +968,8 @@ int wmain(int argc, wchar_t** argv) {
             fr.render_width = RW, fr.render_height = RH;
             // ONR_VALIDATE_DRS=n: every other n frames at 85% of the render size, the guides' top-left corner (DRS within max_render)
             if (const char* drs = getenv("ONR_VALIDATE_DRS"); drs && (f / std::max(atoi(drs), 1)) & 1) fr.render_width = (RW * 85 / 100) & ~1u, fr.render_height = (RH * 85 / 100) & ~1u;
+            // ONR_VALIDATE_RENDER=WxH: every frame at that render size, the guides' top-left corner (tiny renders)
+            if (const char* rs = getenv("ONR_VALIDATE_RENDER"); rs) sscanf_s(rs, "%ux%u", &fr.render_width, &fr.render_height);
             fr.jitter_x = float(jit[0]), fr.jitter_y = float(jit[1]);
             fr.mv_scale_x = float(mvs[0]), fr.mv_scale_y = float(mvs[1]);
             for (int i = 0; i < 16; ++i) fr.world_to_view[i] = float(w2v[i]), fr.view_to_clip[i] = float(v2c[i]);
@@ -1165,6 +1196,7 @@ int wmain(int argc, wchar_t** argv) {
             run_frame(0);
             api.GetInfo(ctx, &info);
             if (info.frames > 0) break;
+            if (getenv("ONR_VALIDATE_RENDER") && info.state == ONR_RR_STATE_READY) break;   // a render the network may skip
             if (info.state == ONR_RR_STATE_FAILED) throw std::runtime_error(std::string("runtime failed: ") + info.message);
             if (std::chrono::steady_clock::now() - t0 > std::chrono::minutes(5)) throw std::runtime_error("network not ready after 5 minutes");
             std::this_thread::sleep_for(std::chrono::milliseconds(200));

@@ -8,7 +8,7 @@ RX 9000 (RDNA4), com kernels escritos do zero. É o runtime de Ray Reconstructio
 Reconstruction, o OptiScaler entrega o quadro ao OpenRR. Placas RX 7000 e gráficos integrados RDNA3 / RDNA 3.5 são
 experimentais.
 
-**Estado:** versão 0.1.7 lançada.
+**Estado:** versão 0.2.0 lançada.
 
 Copyright (c) 2026 Matheus Ferreira de Souza. Licença: GPL-3.0-or-later; a 0.1.7 e as anteriores são MIT (veja
 [Licença](#licença)).
@@ -21,7 +21,8 @@ Discord: <https://discord.gg/wYhvS3JSHM> · Ko-fi: <https://ko-fi.com/T6T213OVFE
   experimentais, com kernels compilados para RDNA3. Outras placas ainda não são suportadas.
 - **Driver**: um driver AMD Adrenalin atual. Ainda não há versão mínima definida.
 - **Jogo**: um jogo D3D12 ou Vulkan que use DLSS Ray Reconstruction.
-- **Arquivo da NVIDIA**: `nvngx_dlssd.dll` 310.9.1. O OpenRR monta os pesos a partir desse arquivo quando o jogo abre.
+- **Arquivo da NVIDIA**: `nvngx_dlssd.dll` 310.7.128, 310.9.0, 310.9.1 ou 310.9.16. O OpenRR monta os pesos a partir
+  desse arquivo quando o jogo abre.
   Se o jogo traz outra versão, o Ray Reconstruction fica no FSR-RR. Este projeto não distribui nenhum arquivo da
   NVIDIA.
 
@@ -52,7 +53,7 @@ incorporado aqui. O plugin leva o runtime dentro dele, então não precisa do `O
 
 - Coloque `openrr-amd.asi` na pasta `plugins` do OptiScaler, e o `openrr-amd.ini` e a pasta `openrr-amd` (kernels e
   textos do menu) ao lado do OptiScaler. Ponha `LoadAsiPlugins=true` no `OptiScaler.ini`. O jogo precisa do
-  `nvngx_dlssd.dll` 310.9.1 ou 310.9.16. As placas são as mesmas da rota do fork.
+  `nvngx_dlssd.dll` 310.7.128, 310.9.0, 310.9.1 ou 310.9.16. As placas são as mesmas da rota do fork.
 - OptiScaler 0.10 (as versões nightly com a API de plugins): o OpenRR se registra como provedor de Ray Reconstruction e
   ganha uma aba OpenRR em PLUGINS no menu do OptiScaler (estado, opções, botão Re-init Upscaler). A aba está em inglês,
   chinês simplificado, japonês e coreano (`Language`).
@@ -137,7 +138,7 @@ cmake --build build-asi --config Release --target asi_stage
 
 ## Limites conhecidos
 
-- Só o `nvngx_dlssd.dll` 310.9.1 é aceito; com outra versão o jogo fica no FSR-RR.
+- Só o `nvngx_dlssd.dll` 310.7.128, 310.9.0, 310.9.1 ou 310.9.16 é aceito; com outra versão o jogo fica no FSR-RR.
 - O NR sobre a imagem do OpenRR ainda não roda em jogos Vulkan.
 - O FP8 é só para RX 9000.
 - DOOM: The Dark Ages não é suportado: o menu dele esconde o DLSS em GPUs AMD.

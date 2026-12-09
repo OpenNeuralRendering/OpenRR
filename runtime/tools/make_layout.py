@@ -3,12 +3,13 @@
 sit in one nvngx_dlssd.dll build (file offsets and sizes only, plus a SHA-256 of those bytes so the runtime can tell
 that a player's DLL has them at the same places). Nothing of the DLL's content goes into the file.
 
-usage: python runtime/tools/make_layout.py out/map-<version>/map.json
-The map comes from tools/dlssd_map.py (master checkout).
+usage: python runtime/tools/make_layout.py out/map-<version>/map.json [310.9.1 nvngx_dlssd.dll]
+The map comes from tools/dlssd_map.py (master checkout). The LUT sits at 0x737350 in 310.9.1; in another build it is
+the first place holding the same 4096 bytes, so that build needs the 310.9.1 DLL as second argument.
 """
 import hashlib, json, os, sys
 
-LUT = (0x737350, 4096)          # .rdata noise LUT copied to the head of upload 0 (FASE3A section 2)
+LUT = (0x737350, 4096)          # .rdata noise LUT of 310.9.1, copied to the head of upload 0 (FASE3A section 2)
 
 
 def imm_offsets(data, t, rva2off, fbeg, fend):
@@ -27,7 +28,7 @@ def imm_offsets(data, t, rva2off, fbeg, fend):
     return out
 
 
-def main(map_path):
+def main(map_path, ref_path=None):
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "..",
                                     "OpenNR-Denoiser", "tools"))
     from dlssd_map import PE
@@ -44,7 +45,11 @@ def main(map_path):
         h.update(data[off:off + 2 * n])
     for _, n, off in imms:
         h.update(data[off:off + n])
-    h.update(data[LUT[0]:LUT[0] + LUT[1]])
+    lut = LUT[0]
+    if ref_path:
+        lut = data.find(open(ref_path, "rb").read()[LUT[0]:LUT[0] + LUT[1]])
+        assert lut >= 0, "noise LUT not found"
+    h.update(data[lut:lut + LUT[1]])
     ver = m["version"]
     name = ver.replace(".", "_")
     out = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "gpu", "src", "dlssd_layout_%s.inc" % name)
@@ -59,9 +64,9 @@ def main(map_path):
         for s, n, off in imms:
             f.write("    {0x%x, %d, 0x%x},\n" % (s, n, off))
         f.write("};\nstatic const DllLayout kLayout_%s = {\"%s\", kRecords_%s, %d, kImms_%s, %d, 0x%x, %d,\n    \"%s\"};\n"
-                % (name, ver, name, len(recs), name, len(imms), LUT[0], LUT[1], h.hexdigest()))
+                % (name, ver, name, len(recs), name, len(imms), lut, LUT[1], h.hexdigest()))
     print("wrote", out, len(recs), "records", len(imms), "immediates")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:3])

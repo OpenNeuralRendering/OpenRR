@@ -81,6 +81,7 @@ struct HostDevice {
     VkPhysicalDevice physical = VK_NULL_HANDLE;
     VkDevice device = VK_NULL_HANDLE;
     uint32_t queue_family = 0, queue_index = 0;
+    VkQueue queue = VK_NULL_HANDLE;   // that queue when the host gives the handle itself (vkd3d-proton's), else by index
     std::function<void()> queue_lock;
     std::function<void()> queue_unlock;
 };

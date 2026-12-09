@@ -38,6 +38,10 @@
 // the GPU; GetBackend says which one runs. It can change from D3D12 to Vulkan once, while the network is being built
 // (a kernel the D3D12 driver did not take), so a host asks every frame. With the Vulkan backend the frame goes
 // through RecordInputs / Enqueue / RecordOutput as before; with D3D12 those return ONR_RR_UNSUPPORTED.
+// Under Proton (the game's ID3D12Device is vkd3d-proton's, ID3D12DXVKInteropDevice1) Create picks vkd3d-proton's own
+// VkDevice whatever the backend choice: GetBackend says D3D12 and the host records through Record as above (the kernels
+// go into the game's list as Vulkan commands through vkd3d-proton's interop). No hop there: Record leaves image.buffer
+// and *job null, so RecordPost is never needed.
 //
 // ABI 5 (OnrRrGetApi(5, &api5.v4.v3.v2.v1), OnrRrApi5) adds the Vulkan host backend, for Vulkan games: the kernels run
 // on the game's own VkDevice and are recorded into the game's command buffer at the evaluate point, as on D3D12.
@@ -66,8 +70,8 @@ extern "C" {
 #define ONR_RR_ABI_VERSION_4 4
 #define ONR_RR_ABI_VERSION_5 5
 
-#define ONR_RR_RUNTIME_VERSION "0.1.8"
-#define ONR_RR_RUNTIME_VERSION_RC 0, 1, 8, 0
+#define ONR_RR_RUNTIME_VERSION "0.2.0"
+#define ONR_RR_RUNTIME_VERSION_RC 0, 2, 0, 0
 
 enum OnrRrResult {
     ONR_RR_OK = 0,

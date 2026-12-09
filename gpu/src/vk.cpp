@@ -1369,7 +1369,8 @@ bool Device::adopt(const HostDevice& h, std::string& err) {
         uint32_t nq = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(phys_, &nq, nullptr);
         for (uint32_t i = 0; i < nq; ++i) families_.push_back(i);
-        vkGetDeviceQueue(dev_, h.queue_family, h.queue_index, &queue_);
+        queue_ = h.queue;
+        if (!queue_) vkGetDeviceQueue(dev_, h.queue_family, h.queue_index, &queue_);
         if (!queue_)
             throw std::runtime_error("the host's device has no queue " + std::to_string(h.queue_index) + " in family " +
                                      std::to_string(h.queue_family));

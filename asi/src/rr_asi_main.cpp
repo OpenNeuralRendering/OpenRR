@@ -1272,45 +1272,50 @@ void note_feature_common_info(const NgxCommonInfo* info) {
     }
 }
 
+// The first nvngx_dlssd.dll whose weights the runtime can build (a known layout), in this order; a game's older
+// copy no longer hides a usable one elsewhere (OptiScaler's streamline folder). With none usable, the first one
+// found, for the caller's message.
 std::wstring find_dlssd_locked(const char** out_source) {
     std::error_code ec;
+    std::wstring first;
+    const char* first_source = nullptr;
+    std::wstring found;
+    const auto take = [&](const char* source, const std::filesystem::path& p) {
+        std::error_code fec;
+        if (!std::filesystem::is_regular_file(p, fec)) return false;
+        std::string why;
+        if (onr::dlssd_layout_known(p.wstring(), why)) {
+            found = p.wstring();
+            if (out_source) *out_source = source;
+            return true;
+        }
+        if (first.empty()) {
+            first = p.wstring();
+            first_source = source;
+        }
+        return false;
+    };
     const std::filesystem::path opti_dir = wide_from_utf8(openrr::pe::module_folder());
 
     const auto data_dir = openrr::pe::installed_data_dir(opti_dir, L"nvngx_dlssd.dll");
-    if (!data_dir.empty()) {
-        if (out_source) *out_source = "installed OpenRR data folder";
-        return (data_dir / L"nvngx_dlssd.dll").wstring();
-    }
-    const auto beside_host = opti_dir / L"nvngx_dlssd.dll";
-    if (std::filesystem::exists(beside_host, ec)) {
-        if (out_source) *out_source = "OptiScaler folder";
-        return beside_host.wstring();
-    }
+    if (!data_dir.empty() && take("installed OpenRR data folder", data_dir / L"nvngx_dlssd.dll")) return found;
+    if (take("OptiScaler folder", opti_dir / L"nvngx_dlssd.dll")) return found;
+    // OptiScaler's streamline folder is beside OptiScaler's DLL, the parent of its plugins folder
+    const auto opti_dll_dir = _wcsicmp(opti_dir.filename().c_str(), L"plugins") == 0 ? opti_dir.parent_path() : opti_dir;
+    if (take("OptiScaler streamline folder", opti_dll_dir / L"streamline" / L"nvngx_dlssd.dll")) return found;
 
     if (HMODULE loaded = GetModuleHandleW(L"nvngx_dlssd.dll")) {
         wchar_t path[MAX_PATH]{};
-        if (GetModuleFileNameW(loaded, path, MAX_PATH) != 0) {
-            if (out_source) *out_source = "loaded in process";
-            return path;
-        }
+        if (GetModuleFileNameW(loaded, path, MAX_PATH) != 0 && take("loaded in process", path)) return found;
     }
 
-    for (const auto& dir : g_ngx_search_paths) {
-        const auto cand = std::filesystem::path(dir) / L"nvngx_dlssd.dll";
-        if (std::filesystem::exists(cand, ec)) {
-            if (out_source) *out_source = "NGX PathListInfo";
-            return cand.wstring();
-        }
-    }
+    for (const auto& dir : g_ngx_search_paths)
+        if (take("NGX PathListInfo", std::filesystem::path(dir) / L"nvngx_dlssd.dll")) return found;
 
     wchar_t exe_buf[MAX_PATH]{};
     if (GetModuleFileNameW(nullptr, exe_buf, MAX_PATH) != 0) {
         const std::filesystem::path exe_dir = std::filesystem::path(exe_buf).parent_path();
-        const auto beside_exe = exe_dir / L"nvngx_dlssd.dll";
-        if (std::filesystem::exists(beside_exe, ec)) {
-            if (out_source) *out_source = "beside game exe";
-            return beside_exe.wstring();
-        }
+        if (take("beside game exe", exe_dir / L"nvngx_dlssd.dll")) return found;
         // Walk up to 2 parent levels and 3 child levels (e.g. Cyberpunk bin\x64 or Streamline subfolders)
         std::filesystem::path root = exe_dir;
         for (int up = 0; up < 2; ++up) {
@@ -1321,17 +1326,15 @@ std::wstring find_dlssd_locked(const char** out_source) {
                     it.disable_recursion_pending();
                     continue;
                 }
-                if (it->is_regular_file(ec) && _wcsicmp(it->path().filename().c_str(), L"nvngx_dlssd.dll") == 0) {
-                    if (out_source) *out_source = "game directory tree";
-                    return it->path().wstring();
-                }
+                if (_wcsicmp(it->path().filename().c_str(), L"nvngx_dlssd.dll") == 0 && take("game directory tree", it->path()))
+                    return found;
             }
             if (root.has_parent_path()) root = root.parent_path();
         }
     }
 
-    if (out_source) *out_source = "not found";
-    return {};
+    if (out_source) *out_source = first.empty() ? "not found" : first_source;
+    return first;
 }
 
 std::wstring resolve_data_dir() {
@@ -1376,74 +1379,59 @@ uint64_t file_mtime_64(const std::wstring& path) {
     return (uint64_t(d.ftLastWriteTime.dwHighDateTime) << 32) | d.ftLastWriteTime.dwLowDateTime;
 }
 
-bool check_dlssd_version_supported(const std::wstring& path, std::string& why) {
-    static HMODULE ver_mod = LoadLibraryW(L"version.dll");
-    using PFN_GetSize = DWORD(WINAPI*)(LPCWSTR, LPDWORD);
-    using PFN_GetInfo = BOOL(WINAPI*)(LPCWSTR, DWORD, DWORD, LPVOID);
-    using PFN_Query   = BOOL(WINAPI*)(LPCVOID, LPCWSTR, LPVOID*, PUINT);
-    static auto fn_size  = ver_mod ? reinterpret_cast<PFN_GetSize>(GetProcAddress(ver_mod, "GetFileVersionInfoSizeW")) : nullptr;
-    static auto fn_info  = ver_mod ? reinterpret_cast<PFN_GetInfo>(GetProcAddress(ver_mod, "GetFileVersionInfoW")) : nullptr;
-    static auto fn_query = ver_mod ? reinterpret_cast<PFN_Query>(GetProcAddress(ver_mod, "VerQueryValueW")) : nullptr;
-    if (!fn_size || !fn_info || !fn_query) {
-        why = "version.dll entry points unavailable";
-        return false;
-    }
-    DWORD dummy = 0;
-    const DWORD sz = fn_size(path.c_str(), &dummy);
-    if (!sz) {
-        why = "nvngx_dlssd.dll has no version info resource";
-        return false;
-    }
-    std::vector<uint8_t> buf(sz);
-    if (!fn_info(path.c_str(), 0, sz, buf.data())) {
-        why = "GetFileVersionInfoW failed on nvngx_dlssd.dll";
-        return false;
-    }
-    VS_FIXEDFILEINFO* ffi = nullptr;
-    UINT len = 0;
-    if (!fn_query(buf.data(), L"\\", reinterpret_cast<void**>(&ffi), &len) || !ffi || len < sizeof(VS_FIXEDFILEINFO)) {
-        why = "VerQueryValueW failed on nvngx_dlssd.dll";
-        return false;
-    }
-    const unsigned v0 = HIWORD(ffi->dwFileVersionMS);
-    const unsigned v1 = LOWORD(ffi->dwFileVersionMS);
-    const unsigned v2 = HIWORD(ffi->dwFileVersionLS);
-    if (v0 != 310 || v1 != 9 || (v2 != 1 && v2 != 16)) {
-        char b[128];
-        std::snprintf(b, sizeof b, "nvngx_dlssd.dll is version %u.%u.%u (310.9.1 or 310.9.16 required)", v0, v1, v2);
-        why = b;
-        return false;
-    }
-    return true;
-}
-
 } // namespace
 
 namespace {
 
-bool check_gpu_cheap_vulkan(const LUID* luid, std::string& out_gpu_name, std::string& why) {
-    InternalVkScope vk_scope;
-    openrr::pe::vulkan_entry_points();
-    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    app.pApplicationName = "openrr-probe";
-    app.apiVersion = VK_API_VERSION_1_3;
-    VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-    ici.pApplicationInfo = &app;
-    VkInstance inst = VK_NULL_HANDLE;
-    const VkResult ir = vkCreateInstance(&ici, nullptr, &inst);
-    if (ir != VK_SUCCESS || !inst) {
-        why = "vkCreateInstance failed (" + std::to_string(int(ir)) + ")";
-        return false;
-    }
-    struct InstHold { VkInstance i; ~InstHold() { if (i) vkDestroyInstance(i, nullptr); } } hold{inst};
+bool enumerate_borrowed_vk_physical_devices(std::vector<VkPhysicalDevice>& out_devs);
 
-    uint32_t count = 0;
-    if (vkEnumeratePhysicalDevices(inst, &count, nullptr) != VK_SUCCESS || !count) {
-        why = "no Vulkan physical devices found";
-        return false;
+bool check_gpu_cheap_vulkan(const LUID* luid, VkPhysicalDevice known_phys, std::string& out_gpu_name, std::string& why) {
+    openrr::pe::vulkan_entry_points();
+    struct InstHold {
+        VkInstance i = VK_NULL_HANDLE;
+        ~InstHold() {
+            if (i) {
+                InternalVkScope vk_scope;
+                vkDestroyInstance(i, nullptr);
+            }
+        }
+    } hold;
+
+    std::vector<VkPhysicalDevice> devs;
+    if (known_phys != VK_NULL_HANDLE) {
+        devs.push_back(known_phys);
     }
-    std::vector<VkPhysicalDevice> devs(count);
-    vkEnumeratePhysicalDevices(inst, &count, devs.data());
+    if (devs.empty()) {
+        enumerate_borrowed_vk_physical_devices(devs);
+    }
+    if (devs.empty()) {
+        InternalVkScope vk_scope;
+        VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+        app.pApplicationName = "openrr-probe";
+        app.apiVersion = VK_API_VERSION_1_3;
+        VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+        ici.pApplicationInfo = &app;
+        VkInstance inst = VK_NULL_HANDLE;
+        const VkResult ir = vkCreateInstance(&ici, nullptr, &inst);
+        if (ir != VK_SUCCESS || !inst) {
+            why = "vkCreateInstance failed (" + std::to_string(int(ir)) + ")";
+            return false;
+        }
+        hold.i = inst;
+
+        uint32_t count = 0;
+        if (vkEnumeratePhysicalDevices(inst, &count, nullptr) != VK_SUCCESS || !count) {
+            why = "no Vulkan physical devices found";
+            return false;
+        }
+        devs.resize(count);
+        const VkResult er = vkEnumeratePhysicalDevices(inst, &count, devs.data());
+        if ((er != VK_SUCCESS && er != VK_INCOMPLETE) || !count) {
+            why = "no Vulkan physical devices found";
+            return false;
+        }
+        devs.resize(count);
+    }
 
     std::string picked_name;
     uint32_t picked_api_version = 0;
@@ -1516,17 +1504,24 @@ struct UsabilityCheck {
 };
 // One cached result per adapter LUID (plus the automatic selection): an iGPU that fails the check
 // (e.g. enumerated by Streamline) must not disable OpenRR for the dGPU, and vice versa.
-std::map<std::pair<bool, uint64_t>, UsabilityCheck> g_usability_checks;
+std::map<std::pair<uint8_t, uint64_t>, UsabilityCheck> g_usability_checks;
 
-bool check_usable(const LUID* luid) {
+bool check_usable(const LUID* luid, VkPhysicalDevice known_phys = VK_NULL_HANDLE) {
     if (!openrr::pe::current_config().enabled) return false;
     std::lock_guard<std::mutex> lock(g_rt_mutex);
     if (!g_blocked_reason.empty()) return false;
     if (!ensure_api()) return false;
 
+    uint8_t key_kind = 0;
     uint64_t id = 0;
-    if (luid) std::memcpy(&id, luid, sizeof(id));
-    auto& cached = g_usability_checks[{luid != nullptr, id}];
+    if (luid) {
+        key_kind = 1;
+        std::memcpy(&id, luid, sizeof(id));
+    } else if (known_phys) {
+        key_kind = 2;
+        id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(known_phys));
+    }
+    auto& cached = g_usability_checks[{key_kind, id}];
     const ULONGLONG now = GetTickCount64();
     if (cached.tick && ((!cached.usable && now - cached.tick < 30000) ||
         (cached.usable && cached.mtime && file_mtime_64(cached.path) == cached.mtime))) {
@@ -1549,19 +1544,19 @@ bool check_usable(const LUID* luid) {
 
     if (g_dlssd_path.empty()) {
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        log("[openrr] cheap Check failed in %.1f ms: nvngx_dlssd.dll (310.9.1 / 310.9.16) not found", ms);
+        log("[openrr] cheap Check failed in %.1f ms: nvngx_dlssd.dll not found", ms);
         return false;
     }
 
     std::string why;
-    if (!check_dlssd_version_supported(g_dlssd_path, why)) {
+    if (!onr::dlssd_layout_known(g_dlssd_path, why)) {
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        log("[openrr] cheap Check failed in %.1f ms: %s (%s)", ms, why.c_str(), utf8_from_wide(g_dlssd_path).c_str());
+        log("[openrr] cheap Check failed in %.1f ms: nvngx_dlssd.dll %s (%s)", ms, why.c_str(), utf8_from_wide(g_dlssd_path).c_str());
         return false;
     }
 
     std::string gpu_name;
-    if (!check_gpu_cheap_vulkan(luid, gpu_name, why)) {
+    if (!check_gpu_cheap_vulkan(luid, known_phys, gpu_name, why)) {
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         log("[openrr] cheap Check failed in %.1f ms: %s", ms, why.c_str());
         return false;
@@ -1782,8 +1777,9 @@ bool vk_rr_capable(VkPhysicalDevice phys = VK_NULL_HANDLE, VkDevice dev = VK_NUL
         if (id.deviceLUIDValid) {
             LUID luid{};
             std::memcpy(&luid, id.deviceLUID, sizeof(luid));
-            return check_usable(&luid);
+            return check_usable(&luid, phys);
         }
+        return check_usable(nullptr, phys);
     }
     return check_usable(nullptr);
 }
@@ -2527,8 +2523,9 @@ NgxResult RR_NGX_MSABI provider_d3d12_init(unsigned long long, const wchar_t*, I
 }
 
 NgxResult RR_NGX_MSABI provider_d3d12_init_ext(unsigned long long, const wchar_t*, ID3D12Device* dev,
-                                                      NgxVersion, const NgxCommonInfo* info) {
-    try { return provider_d3d12_init_impl(dev, info); }
+                                                      NgxVersion, const void*) {
+    // the last argument is opaque: an NVSDK_NGX_Parameter* on current OptiScaler, never a FeatureCommonInfo
+    try { return provider_d3d12_init_impl(dev, nullptr); }
     catch (...) { return kNgxFail; }
 }
 
@@ -3250,16 +3247,16 @@ NgxResult RR_NGX_MSABI provider_vk_init(unsigned long long, const wchar_t*, VkIn
 
 NgxResult RR_NGX_MSABI provider_vk_init_ext(unsigned long long, const wchar_t*, VkInstance inst,
                                                    VkPhysicalDevice phys, VkDevice dev, NgxVersion,
-                                                   const NgxCommonInfo* info) {
-    try { return provider_vk_init_impl(inst, phys, dev, info); }
+                                                   const void*) {
+    try { return provider_vk_init_impl(inst, phys, dev, nullptr); }
     catch (...) { return kNgxFail; }
 }
 
 NgxResult RR_NGX_MSABI provider_vk_init_ext2(unsigned long long, const wchar_t*, VkInstance inst,
                                                     VkPhysicalDevice phys, VkDevice dev,
                                                     PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr,
-                                                    NgxVersion, const NgxCommonInfo* info) {
-    try { return provider_vk_init_impl(inst, phys, dev, info); }
+                                                    NgxVersion, const void*) {
+    try { return provider_vk_init_impl(inst, phys, dev, nullptr); }
     catch (...) { return kNgxFail; }
 }
 
@@ -3810,6 +3807,46 @@ VKAPI_ATTR VkResult VKAPI_CALL hk_vk_gipa_enum_phys(VkInstance instance, uint32_
     if (!next) return VK_ERROR_INITIALIZATION_FAILED;
     if (t_in_vk_enum_phys) return next(instance, count, list);
     return enum_phys_common(next, instance, count, list);
+}
+
+bool enumerate_borrowed_vk_physical_devices(std::vector<VkPhysicalDevice>& out_devs) {
+    VkInstance inst = g_last_vk_instance.load(std::memory_order_acquire);
+    PFN_vkEnumeratePhysicalDevices enum_fn = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_vk_dev_mutex);
+        auto usable_inst = [&](VkInstance candidate) {
+            if (!candidate || g_internal_vk_instances.count(candidate) != 0) return false;
+            const auto vit = g_inst_api_ver.find(candidate);
+            return vit == g_inst_api_ver.end() || vit->second >= VK_API_VERSION_1_1;
+        };
+        if (!usable_inst(inst)) {
+            inst = VK_NULL_HANDLE;
+            for (const auto& [cand, ver] : g_inst_api_ver) {
+                if (ver >= VK_API_VERSION_1_1 && g_internal_vk_instances.count(cand) == 0) {
+                    inst = cand;
+                    break;
+                }
+            }
+        }
+        if (!inst) return false;
+        if (const auto it = g_inst_enum_phys_procs.find(inst); it != g_inst_enum_phys_procs.end())
+            enum_fn = it->second;
+    }
+    if (!enum_fn) enum_fn = g_next_vk_enum_phys.load(std::memory_order_acquire);
+    if (!enum_fn) enum_fn = real_vk_enum_phys;
+    if (!enum_fn) enum_fn = vkEnumeratePhysicalDevices;
+    // Bypass hk_vk_enum_phys so game physical devices are never added to g_internal_vk_phys_to_inst.
+    struct Inside { Inside() { ++t_in_vk_enum_phys; } ~Inside() { --t_in_vk_enum_phys; } } inside;
+    uint32_t count = 0;
+    if (enum_fn(inst, &count, nullptr) != VK_SUCCESS || !count) return false;
+    out_devs.resize(count);
+    const VkResult r = enum_fn(inst, &count, out_devs.data());
+    if ((r != VK_SUCCESS && r != VK_INCOMPLETE) || !count) {
+        out_devs.clear();
+        return false;
+    }
+    out_devs.resize(count);
+    return true;
 }
 
 VkResult do_vk_create_device(PFN_vkCreateDevice create, VkInstance inst, VkPhysicalDevice phys,

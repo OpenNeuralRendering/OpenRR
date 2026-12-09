@@ -2,6 +2,9 @@
 // The D3D12 path's check at create (FASE10-D3D12-RUNTIME.md): every push constant dword reaches the kernel at its
 // place (the first three, the ones read through the spill table by index, the last one) and so does the workgroup
 // count. out[i] = k * i + mid[i % 57] + last + 65536 * groups.
+// mid[] is read at constant indices and the invocation's word picked by a select: RADV (Mesa 26.2, RX 9070 XT) gave
+// mid[0] for mid[i % 57] read at a per-invocation index (element 1: 0x05040003 for 0x050403eb). Same values on every
+// driver; gpu/shaders-aco keeps the indexed read (its offline records are keyed by the SPIR-V).
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #include "onr_common.glsl"
@@ -14,7 +17,12 @@ layout(push_constant, scalar) uniform P {
     uint last;
 } pc;
 
+#define S1(t) m = j == uint(t) ? pc.mid[t] : m;
+#define S8(t) S1(t) S1(t + 1) S1(t + 2) S1(t + 3) S1(t + 4) S1(t + 5) S1(t + 6) S1(t + 7)
+
 void main() {
     uint i = gl_GlobalInvocationID.x;
-    pc.dst.v[i] = pc.k * i + pc.mid[i % 57u] + pc.last + gl_NumWorkGroups.x * 65536u;
+    uint j = i % 57u, m = 0u;
+    S8(0) S8(8) S8(16) S8(24) S8(32) S8(40) S8(48) S1(56)
+    pc.dst.v[i] = pc.k * i + m + pc.last + gl_NumWorkGroups.x * 65536u;
 }

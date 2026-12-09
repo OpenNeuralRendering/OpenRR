@@ -468,6 +468,32 @@ int wmain(int argc, wchar_t** argv) {
         }
         uint32_t backend = 0;
         a5.v4.GetBackend(ctx, &backend);
+        // ONR_VALIDATE_CFMT / ONR_VALIDATE_DFMT / ONR_VALIDATE_MVFMT=<VkFormat>: colour / depth / motion vectors described
+        // in a format the runtime does not read (58, A2R10G10B10, for example; only the descriptor changes); RecordVk must
+        // refuse the frame with ONR_RR_UNSUPPORTED. The command buffer is ended and never submitted.
+        if (const char* fe[3] = {getenv("ONR_VALIDATE_CFMT"), getenv("ONR_VALIDATE_DFMT"), getenv("ONR_VALIDATE_MVFMT")}; fe[0] || fe[1] || fe[2]) {
+            OnrRrFrame fr{};
+            fr.size = sizeof fr;
+            fr.render_width = ci.max_render_width, fr.render_height = ci.max_render_height;
+            OnrRrTexture* t[3] = {&fr.color, &fr.depth, &fr.motion};
+            const int slot[3] = {0, 5, 6};
+            OnrRrVkImage d[3];
+            for (int i = 0; i < 3; ++i) {
+                d[i] = tex[slot[i]].desc;
+                if (fe[i]) d[i].format = uint32_t(atoi(fe[i]));
+                *t[i] = OnrRrTexture{&d[i], uint32_t(tex[slot[i]].layout), 0, 0};
+            }
+            fr.output = OnrRrTexture{&out.desc, uint32_t(out.layout), 0, 0};
+            begin();
+            const int32_t rc = a5.RecordVk(ctx, &fr, cb);
+            vkEndCommandBuffer(cb);
+            api.GetLastError(err, sizeof err);
+            const bool ok = rc == ONR_RR_UNSUPPORTED && strstr(err, "which is not read");
+            printf("format refusal (colour %s, depth %s, motion vectors %s): rc %d, %s -> %s\n", fe[0] ? fe[0] : "-", fe[1] ? fe[1] : "-",
+                   fe[2] ? fe[2] : "-", rc, err, ok ? "OK" : "FAIL");
+            api.Destroy(ctx);
+            return ok ? 0 : 1;
+        }
         // ONR_VALIDATE_FAST=1: the runtime's fast mode from the start; ONR_VALIDATE_FAST_FLIP=n: flipped every n frames
         auto set_fast = reinterpret_cast<int32_t (*)(void*, int32_t)>(GetProcAddress(dll, "OnrRrSetFastMode"));
         // ONR_VALIDATE_FAST_AT=n: asked at frame n and waited for there, so the frames after it do not depend on how long

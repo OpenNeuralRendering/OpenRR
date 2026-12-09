@@ -1160,7 +1160,12 @@ Kernel D3dDevice::load(const std::string& spv_path, uint32_t subgroup) {
         std::fputs(line.c_str(), stderr);
         if (compiler_log_) compiler_log_(line.substr(0, line.size() - 1));
     };
-    if (aco_enabled_ && !llpc_loads_) {
+    // measurements: ONR_LLPC_KERNELS=a,b,... loads the kernels whose name holds one of those parts through LLPC
+    bool llpc_here = false;
+    if (const char* e = getenv("ONR_LLPC_KERNELS"))
+        for (std::string l = e, part; !l.empty(); l = l.find(',') == std::string::npos ? "" : l.substr(l.find(',') + 1))
+            if (part = l.substr(0, l.find(',')), !part.empty() && (part == "*" || stem.find(part) != std::string::npos)) llpc_here = true;
+    if (aco_enabled_ && !llpc_loads_ && !llpc_here) {
         try {
             const char* env_target = nullptr;
 #ifdef OPENRR_TEST_HOOKS
@@ -1260,6 +1265,11 @@ Kernel D3dDevice::load(const std::string& spv_path, uint32_t subgroup) {
         }
     } else log_compiler("compiler=LLPC");
     std::vector<uint8_t> elf = elf_of(spv_path, subgroup);
+    if (const char* dump = getenv("ONR_LLPC_DUMP")) {   // measurements
+        std::filesystem::create_directories(u8_to_path(dump));
+        std::ofstream f(u8_to_path(dump) / (stem + "-" + key + ".llpc.elf"), std::ios::binary);
+        f.write(reinterpret_cast<const char*>(elf.data()), std::streamsize(elf.size()));
+    }
     std::vector<uint8_t> patched;
     try {
         patched = patch_elf(elf);

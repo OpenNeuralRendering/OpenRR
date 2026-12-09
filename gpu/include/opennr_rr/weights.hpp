@@ -42,6 +42,9 @@ struct Weights {
 // layout is known or its bytes there do not match.
 bool build_weights(const std::wstring& dll_path, Weights& w, std::string& err);
 
+// The same check as build_weights, reading only the bytes the known layouts name.
+bool dlssd_layout_known(const std::wstring& dll_path, std::string& err);
+
 // fp16 helpers (round to nearest even)
 float h2f(uint16_t h);
 uint16_t f2h(float f);

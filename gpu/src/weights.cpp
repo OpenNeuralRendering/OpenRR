@@ -20,6 +20,7 @@
 
 #ifdef _MSC_VER
 #pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "version.lib")
 #endif
 
 namespace onr {
@@ -37,7 +38,9 @@ struct DllLayout {
     const char* sha256;         // of the records, the immediates and the LUT, in that order
 };
 #include "dlssd_layout_310_9_1_0.inc"
-const DllLayout* const kLayouts[] = {&kLayout_310_9_1_0};
+#include "dlssd_layout_310_9_0_0.inc"
+#include "dlssd_layout_310_7_128_0.inc"
+const DllLayout* const kLayouts[] = {&kLayout_310_9_1_0, &kLayout_310_9_0_0, &kLayout_310_7_128_0};
 
 constexpr uint32_t kStride = 0x238;
 constexpr int kWidth[11] = {32, 64, 96, 128, 160, 160, 160, 128, 96, 64, 32};
@@ -64,6 +67,26 @@ std::string pe_version(const std::vector<uint8_t>& d) {
     char b[64];
     snprintf(b, sizeof b, "%u.%u.%u.%u", ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF);
     return b;
+}
+
+// The known layout whose bytes hash to its SHA-256; read(offset, n, blob) appends n bytes or returns false.
+template <class Read>
+const DllLayout* match_layout(Read read) {
+    std::vector<uint8_t> blob;
+    for (const DllLayout* c : kLayouts) {
+        blob.clear();
+        bool fits = true;
+        for (size_t i = 0; fits && i < c->nrecords; ++i) fits = read(c->records[i].offset, 2ull * c->records[i].count, blob);
+        for (size_t i = 0; fits && i < c->nimms; ++i) fits = read(c->imms[i].offset, c->imms[i].count, blob);
+        if (fits && read(c->lut_offset, c->lut_bytes, blob) && sha256_hex(blob) == c->sha256) return c;
+    }
+    return nullptr;
+}
+
+std::string unknown_build(const std::string& version) {
+    std::string known;
+    for (const DllLayout* c : kLayouts) known += std::string(known.empty() ? "" : ", ") + c->version;
+    return "version " + version + " is not a build whose weight layout is known (" + known + ")";
 }
 
 // FP16 -> E4M3 (round to nearest even, saturate to 448) -> FP16, as the uploads store matrices
@@ -182,36 +205,50 @@ void dfn(const Table& t, uint32_t base, int C, StageWeights& s) {
 float h2f(uint16_t h) { return _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(h))); }
 uint16_t f2h(float f) { return uint16_t(_mm_cvtsi128_si32(_mm_cvtps_ph(_mm_set_ss(f), _MM_FROUND_TO_NEAREST_INT))); }
 
+bool dlssd_layout_known(const std::wstring& path, std::string& err) {
+    try {
+        std::ifstream f(std::filesystem::path(path), std::ios::binary);
+        if (!f) throw std::runtime_error("cannot read the file");
+        const DllLayout* L = match_layout([&](uint64_t off, uint64_t n, std::vector<uint8_t>& blob) {
+            const size_t at = blob.size();
+            blob.resize(at + n);
+            f.clear();
+            return bool(f.seekg(std::streamoff(off)).read(reinterpret_cast<char*>(blob.data() + at), std::streamsize(n)));
+        });
+        if (!L) {
+            std::string v = "unknown";
+            DWORD ignored = 0, n = GetFileVersionInfoSizeW(path.c_str(), &ignored);
+            std::vector<uint8_t> info(n);
+            VS_FIXEDFILEINFO* fi = nullptr;
+            UINT len = 0;
+            if (n && GetFileVersionInfoW(path.c_str(), 0, n, info.data()) &&
+                VerQueryValueW(info.data(), L"\\", reinterpret_cast<void**>(&fi), &len) && fi) {
+                char b[64];
+                snprintf(b, sizeof b, "%u.%u.%u.%u", HIWORD(fi->dwFileVersionMS), LOWORD(fi->dwFileVersionMS),
+                         HIWORD(fi->dwFileVersionLS), LOWORD(fi->dwFileVersionLS));
+                v = b;
+            }
+            throw std::runtime_error(unknown_build(v));
+        }
+        return true;
+    } catch (const std::exception& e) {
+        err = e.what();
+        return false;
+    }
+}
+
 bool build_weights(const std::wstring& path, Weights& w, std::string& err) {
     try {
         std::ifstream f(std::filesystem::path(path), std::ios::binary);
         if (!f) throw std::runtime_error("cannot read the file");
         std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), {});
         w.version = pe_version(d);
-        const DllLayout* L = nullptr;
-        std::vector<uint8_t> blob;
-        for (const DllLayout* c : kLayouts) {
-            blob.clear();
-            bool fits = size_t(c->lut_offset) + c->lut_bytes <= d.size();
-            for (size_t i = 0; fits && i < c->nrecords; ++i) {
-                const auto& r = c->records[i];
-                fits = size_t(r.offset) + 2ull * r.count <= d.size();
-                if (fits) blob.insert(blob.end(), d.begin() + r.offset, d.begin() + r.offset + 2ull * r.count);
-            }
-            for (size_t i = 0; fits && i < c->nimms; ++i) {
-                const auto& r = c->imms[i];
-                fits = size_t(r.offset) + r.count <= d.size();
-                if (fits) blob.insert(blob.end(), d.begin() + r.offset, d.begin() + r.offset + r.count);
-            }
-            if (!fits) continue;
-            blob.insert(blob.end(), d.begin() + c->lut_offset, d.begin() + c->lut_offset + c->lut_bytes);
-            if (sha256_hex(blob) == c->sha256) { L = c; break; }
-        }
-        if (!L) {
-            std::string known;
-            for (const DllLayout* c : kLayouts) known += std::string(known.empty() ? "" : ", ") + c->version;
-            throw std::runtime_error("version " + w.version + " is not a build whose weight layout is known (" + known + ")");
-        }
+        const DllLayout* L = match_layout([&](uint64_t off, uint64_t n, std::vector<uint8_t>& blob) {
+            if (off + n > d.size()) return false;
+            blob.insert(blob.end(), d.begin() + off, d.begin() + off + n);
+            return true;
+        });
+        if (!L) throw std::runtime_error(unknown_build(w.version));
         Table t;
         for (size_t i = 0; i < L->nrecords; ++i) {
             const auto& r = L->records[i];

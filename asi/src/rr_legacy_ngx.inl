@@ -248,7 +248,9 @@ bool legacy_hook(const char* name, void* detour, void** real, bool required = fa
     return true;
 }
 
-using PFN_L_D3D12_Init = NgxResult(RR_NGX_MSABI*)(unsigned long long, const wchar_t*, ID3D12Device*, const NgxCommonInfo*, NgxVersion);
+// Init, VULKAN_Init and VULKAN_Init_ProjectID as the runtime exports them (no feature info / no GIPA, GDPA), and
+// Shutdown1 with the remaining count pointer the SDK lib passes.
+using PFN_L_D3D12_Init = NgxResult(RR_NGX_MSABI*)(unsigned long long, const wchar_t*, ID3D12Device*, NgxVersion);
 using PFN_L_D3D12_Init_Ext = NgxResult(RR_NGX_MSABI*)(unsigned long long, const wchar_t*, ID3D12Device*, NgxVersion, const NgxCommonInfo*);
 using PFN_L_D3D12_Init_ProjectID = NgxResult(RR_NGX_MSABI*)(const char*, int, const char*, const wchar_t*, ID3D12Device*, NgxVersion, const NgxCommonInfo*);
 using PFN_L_D3D12_Init_with_ProjectID = NgxResult(RR_NGX_MSABI*)(const char*, int, const char*, const wchar_t*, ID3D12Device*, const NgxCommonInfo*, NgxVersion);
@@ -260,16 +262,17 @@ using PFN_L_D3D12_CreateFeature = NgxResult(RR_NGX_MSABI*)(ID3D12GraphicsCommand
 using PFN_L_D3D12_EvaluateFeature = NgxResult(RR_NGX_MSABI*)(ID3D12GraphicsCommandList*, const NgxHandle*, NgxParams*, void*);
 using PFN_L_ReleaseFeature = NgxResult(RR_NGX_MSABI*)(NgxHandle*);
 using PFN_L_Shutdown = NgxResult(RR_NGX_MSABI*)(void);
-using PFN_L_D3D12_Shutdown1 = NgxResult(RR_NGX_MSABI*)(ID3D12Device*);
-using PFN_L_VK_Init = NgxResult(RR_NGX_MSABI*)(unsigned long long, const wchar_t*, VkInstance, VkPhysicalDevice, VkDevice, PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr, const NgxCommonInfo*, NgxVersion);
+using PFN_L_D3D12_Shutdown1 = NgxResult(RR_NGX_MSABI*)(ID3D12Device*, unsigned int*);
+using PFN_L_VK_Init = NgxResult(RR_NGX_MSABI*)(unsigned long long, const wchar_t*, VkInstance, VkPhysicalDevice, VkDevice, NgxVersion);
 using PFN_L_VK_Init_Ext = NgxResult(RR_NGX_MSABI*)(unsigned long long, const wchar_t*, VkInstance, VkPhysicalDevice, VkDevice, NgxVersion, const NgxCommonInfo*);
 using PFN_L_VK_Init_Ext2 = NgxResult(RR_NGX_MSABI*)(unsigned long long, const wchar_t*, VkInstance, VkPhysicalDevice, VkDevice, PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr, NgxVersion, const NgxCommonInfo*);
-using PFN_L_VK_Init_ProjectID = NgxResult(RR_NGX_MSABI*)(const char*, int, const char*, const wchar_t*, VkInstance, VkPhysicalDevice, VkDevice, PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr, NgxVersion, const NgxCommonInfo*);
+using PFN_L_VK_Init_ProjectID = NgxResult(RR_NGX_MSABI*)(const char*, int, const char*, const wchar_t*, VkInstance, VkPhysicalDevice, VkDevice, NgxVersion, const NgxCommonInfo*);
+using PFN_L_VK_Init_ProjectID_Ext = NgxResult(RR_NGX_MSABI*)(const char*, int, const char*, const wchar_t*, VkInstance, VkPhysicalDevice, VkDevice, PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr, NgxVersion, const NgxCommonInfo*);
 using PFN_L_VK_GetFeatureReq = NgxResult(RR_NGX_MSABI*)(VkInstance, VkPhysicalDevice, const NgxDiscoveryInfo*, NgxRequirement*);
 using PFN_L_VK_CreateFeature1 = NgxResult(RR_NGX_MSABI*)(VkDevice, VkCommandBuffer, NgxFeature, NgxParams*, NgxHandle**);
 using PFN_L_VK_CreateFeature = NgxResult(RR_NGX_MSABI*)(VkCommandBuffer, NgxFeature, NgxParams*, NgxHandle**);
 using PFN_L_VK_EvaluateFeature = NgxResult(RR_NGX_MSABI*)(VkCommandBuffer, const NgxHandle*, NgxParams*, void*);
-using PFN_L_VK_Shutdown1 = NgxResult(RR_NGX_MSABI*)(VkDevice);
+using PFN_L_VK_Shutdown1 = NgxResult(RR_NGX_MSABI*)(VkDevice, unsigned int*);
 
 PFN_L_D3D12_Init l_d3d12_init = nullptr;
 PFN_L_D3D12_Init_Ext l_d3d12_init_ext = nullptr;
@@ -287,7 +290,8 @@ PFN_L_D3D12_Shutdown1 l_d3d12_shutdown1 = nullptr;
 PFN_L_VK_Init l_vk_init = nullptr;
 PFN_L_VK_Init_Ext l_vk_init_ext = nullptr;
 PFN_L_VK_Init_Ext2 l_vk_init_ext2 = nullptr;
-PFN_L_VK_Init_ProjectID l_vk_init_project = nullptr, l_vk_init_project_ext = nullptr;
+PFN_L_VK_Init_ProjectID l_vk_init_project = nullptr;
+PFN_L_VK_Init_ProjectID_Ext l_vk_init_project_ext = nullptr;
 PFN_L_GetParams l_vk_get_cap_params = nullptr, l_vk_get_params = nullptr, l_vk_alloc_params = nullptr;
 PFN_L_PopulateParams l_vk_populate_params = nullptr;
 PFN_L_VK_GetFeatureReq l_vk_get_feat_req = nullptr;
@@ -320,9 +324,9 @@ NgxResult legacy_get(PFN_L_GetParams real, NgxParams** out, bool vk) {
     return r;
 }
 
-NgxResult RR_NGX_MSABI lh_d3d12_init(unsigned long long app, const wchar_t* path, ID3D12Device* dev, const NgxCommonInfo* info, NgxVersion ver) {
-    (void)provider_d3d12_init_impl(dev, info);
-    return l_d3d12_init(app, path, dev, info, ver);
+NgxResult RR_NGX_MSABI lh_d3d12_init(unsigned long long app, const wchar_t* path, ID3D12Device* dev, NgxVersion ver) {
+    (void)provider_d3d12_init_impl(dev, nullptr);
+    return l_d3d12_init(app, path, dev, ver);
 }
 NgxResult RR_NGX_MSABI lh_d3d12_init_ext(unsigned long long app, const wchar_t* path, ID3D12Device* dev, NgxVersion ver, const NgxCommonInfo* info) {
     (void)provider_d3d12_init_impl(dev, info);
@@ -376,15 +380,15 @@ NgxResult RR_NGX_MSABI lh_d3d12_shutdown() {
     (void)provider_d3d12_shutdown();
     return l_d3d12_shutdown ? l_d3d12_shutdown() : kNgxOk;
 }
-NgxResult RR_NGX_MSABI lh_d3d12_shutdown1(ID3D12Device* dev) {
+NgxResult RR_NGX_MSABI lh_d3d12_shutdown1(ID3D12Device* dev, unsigned int* remaining) {
     (void)provider_d3d12_shutdown1(dev);
-    return l_d3d12_shutdown1 ? l_d3d12_shutdown1(dev) : kNgxOk;
+    return l_d3d12_shutdown1 ? l_d3d12_shutdown1(dev, remaining) : kNgxOk;
 }
 
 NgxResult RR_NGX_MSABI lh_vk_init(unsigned long long app, const wchar_t* path, VkInstance inst, VkPhysicalDevice phys, VkDevice dev,
-                                  PFN_vkGetInstanceProcAddr gipa, PFN_vkGetDeviceProcAddr gdpa, const NgxCommonInfo* info, NgxVersion ver) {
-    note_ngx_vk(inst, dev, info);
-    return l_vk_init(app, path, inst, phys, dev, gipa, gdpa, info, ver);
+                                  NgxVersion ver) {
+    note_ngx_vk(inst, dev, nullptr);
+    return l_vk_init(app, path, inst, phys, dev, ver);
 }
 NgxResult RR_NGX_MSABI lh_vk_init_ext(unsigned long long app, const wchar_t* path, VkInstance inst, VkPhysicalDevice phys, VkDevice dev,
                                       NgxVersion ver, const NgxCommonInfo* info) {
@@ -397,11 +401,10 @@ NgxResult RR_NGX_MSABI lh_vk_init_ext2(unsigned long long app, const wchar_t* pa
     return l_vk_init_ext2(app, path, inst, phys, dev, gipa, gdpa, ver, info);
 }
 NgxResult RR_NGX_MSABI lh_vk_init_project(const char* proj, int eng, const char* ver_str, const wchar_t* path, VkInstance inst,
-                                          VkPhysicalDevice phys, VkDevice dev, PFN_vkGetInstanceProcAddr gipa,
-                                          PFN_vkGetDeviceProcAddr gdpa, NgxVersion ver, const NgxCommonInfo* info) {
+                                          VkPhysicalDevice phys, VkDevice dev, NgxVersion ver, const NgxCommonInfo* info) {
     g_ngx_engine.store(eng);
     note_ngx_vk(inst, dev, info);
-    return l_vk_init_project(proj, eng, ver_str, path, inst, phys, dev, gipa, gdpa, ver, info);
+    return l_vk_init_project(proj, eng, ver_str, path, inst, phys, dev, ver, info);
 }
 NgxResult RR_NGX_MSABI lh_vk_init_project_ext(const char* proj, int eng, const char* ver_str, const wchar_t* path, VkInstance inst,
                                               VkPhysicalDevice phys, VkDevice dev, PFN_vkGetInstanceProcAddr gipa,
@@ -452,9 +455,9 @@ NgxResult RR_NGX_MSABI lh_vk_shutdown() {
     (void)provider_vk_shutdown();
     return l_vk_shutdown ? l_vk_shutdown() : kNgxOk;
 }
-NgxResult RR_NGX_MSABI lh_vk_shutdown1(VkDevice dev) {
+NgxResult RR_NGX_MSABI lh_vk_shutdown1(VkDevice dev, unsigned int* remaining) {
     (void)provider_vk_shutdown1(dev);
-    return l_vk_shutdown1 ? l_vk_shutdown1(dev) : kNgxOk;
+    return l_vk_shutdown1 ? l_vk_shutdown1(dev, remaining) : kNgxOk;
 }
 
 #define RR_LEGACY_HOOK(name, fn, real, req) legacy_hook(name, reinterpret_cast<void*>(&fn), reinterpret_cast<void**>(&real), req)

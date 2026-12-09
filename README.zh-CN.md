@@ -9,7 +9,7 @@ OpenRR 在 AMD Radeon RX 9000 系列显卡（RDNA4）上运行 NVIDIA DLSS Ray R
 [OpenNR 的 OptiScaler 分支](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler) 中：游戏请求 DLSS Ray
 Reconstruction 时，由 OptiScaler 把画面交给 OpenRR。RX 7000 系列显卡和 RDNA3 / RDNA 3.5 核显为实验性支持。
 
-**状态：** 已发布 0.1.7 版。
+**状态：** 已发布 0.2.0 版。
 
 Copyright (c) 2026 Matheus Ferreira de Souza。许可证：GPL-3.0-or-later；0.1.7 及更早版本为 MIT（见[许可证](#许可证)）。
 
@@ -21,8 +21,8 @@ Discord：<https://discord.gg/wYhvS3JSHM> · Ko-fi：<https://ko-fi.com/T6T213OV
   使用为 RDNA3 编译的 kernel。暂不支持其他显卡。
 - **驱动**：较新的 AMD Adrenalin 驱动。目前尚未规定最低版本。
 - **游戏**：使用 DLSS Ray Reconstruction 的 D3D12 或 Vulkan 游戏。
-- **NVIDIA 文件**：`nvngx_dlssd.dll` 310.9.1。游戏启动时，OpenRR 从这个文件构建权重。如果游戏自带其他版本，光线重建
-  会保持使用 FSR-RR。本项目不分发任何 NVIDIA 文件。
+- **NVIDIA 文件**：`nvngx_dlssd.dll` 310.7.128、310.9.0、310.9.1 或 310.9.16。游戏启动时，OpenRR 从这个文件构建权重。
+  如果游戏自带其他版本，光线重建会保持使用 FSR-RR。本项目不分发任何 NVIDIA 文件。
 
 ## 安装与使用
 
@@ -50,7 +50,7 @@ OpenRR 也以 ASI 插件的形式提供给官方 OptiScaler 使用，由 TheAuto
 
 - 把 `openrr-amd.asi` 放进 OptiScaler 的 `plugins` 文件夹，并把 `openrr-amd.ini` 和 `openrr-amd` 文件夹（kernel 和
   菜单文本）放在 OptiScaler 旁边。在 `OptiScaler.ini` 中设置 `LoadAsiPlugins=true`。游戏需要 `nvngx_dlssd.dll`
-  310.9.1 或 310.9.16。支持的显卡与分支路线相同。
+  310.7.128、310.9.0、310.9.1 或 310.9.16。支持的显卡与分支路线相同。
 - OptiScaler 0.10（带插件 API 的 nightly 版本）：OpenRR 注册为 Ray Reconstruction 提供程序，并在 OptiScaler 菜单的
   PLUGINS 下添加 OpenRR 标签页（状态、设置、Re-init Upscaler 按钮）。标签页提供英文、简体中文、日文和韩文（`Language`）。
 - OptiScaler 0.9.5 及更早版本（没有插件 API）：OpenRR 像以前一样从 OptiScaler 的 NGX 入口接管 Ray Reconstruction。
@@ -128,7 +128,7 @@ cmake --build build-asi --config Release --target asi_stage
 
 ## 已知限制
 
-- 只接受 `nvngx_dlssd.dll` 310.9.1；其他版本时游戏保持使用 FSR-RR。
+- 只接受 `nvngx_dlssd.dll` 310.7.128、310.9.0、310.9.1 或 310.9.16；其他版本时游戏保持使用 FSR-RR。
 - 在 OpenRR 画面上运行 NR 暂不支持 Vulkan 游戏。
 - FP8 仅支持 RX 9000。
 - 不支持《毁灭战士：黑暗时代》（DOOM: The Dark Ages）：它的菜单在 AMD 显卡上隐藏了 DLSS。

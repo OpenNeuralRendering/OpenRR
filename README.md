@@ -8,7 +8,7 @@ inside the [OpenNR OptiScaler fork](https://github.com/MatheusFerreiraS/OpenNR-O
 Ray Reconstruction, OptiScaler hands the frame to OpenRR. RX 7000 cards and RDNA3 / RDNA 3.5 graphics are
 experimental.
 
-**Status:** version 0.1.7 released.
+**Status:** version 0.2.0 released.
 
 Copyright (c) 2026 Matheus Ferreira de Souza. License: GPL-3.0-or-later; 0.1.7 and earlier are MIT (see
 [License](#license)).
@@ -21,8 +21,9 @@ Discord: <https://discord.gg/wYhvS3JSHM> · Ko-fi: <https://ko-fi.com/T6T213OVFE
   experimental, with kernels built for RDNA3. Other cards are not supported yet.
 - **Driver**: a current AMD Adrenalin driver. No minimum version is set yet.
 - **Game**: a D3D12 or Vulkan game that uses DLSS Ray Reconstruction.
-- **NVIDIA's file**: `nvngx_dlssd.dll` 310.9.1. OpenRR builds its weights from this file when the game starts. If the
-  game ships another version, Ray Reconstruction stays on FSR-RR. This project does not ship any NVIDIA file.
+- **NVIDIA's file**: `nvngx_dlssd.dll` 310.7.128, 310.9.0, 310.9.1 or 310.9.16. OpenRR builds its weights from this
+  file when the game starts. If the game ships another version, Ray Reconstruction stays on FSR-RR. This project does
+  not ship any NVIDIA file.
 
 ## Install and use
 
@@ -51,7 +52,7 @@ merged here. The plugin carries the runtime inside it, so it needs no `OpenNrRrR
 
 - Put `openrr-amd.asi` in OptiScaler's `plugins` folder, and `openrr-amd.ini` and the `openrr-amd` folder (kernels and
   menu texts) next to OptiScaler. Set `LoadAsiPlugins=true` in `OptiScaler.ini`. The game needs `nvngx_dlssd.dll`
-  310.9.1 or 310.9.16. Same cards as the fork route.
+  310.7.128, 310.9.0, 310.9.1 or 310.9.16. Same cards as the fork route.
 - OptiScaler 0.10 (the nightly builds with the plugin API): OpenRR registers as a Ray Reconstruction provider and adds
   an OpenRR tab under PLUGINS in OptiScaler's menu (status, settings, a Re-init Upscaler button). The tab is in
   English, Simplified Chinese, Japanese and Korean (`Language`).
@@ -133,7 +134,8 @@ cmake --build build-asi --config Release --target asi_stage
 
 ## Known limits
 
-- Only `nvngx_dlssd.dll` 310.9.1 is accepted; with another version the game stays on FSR-RR.
+- Only `nvngx_dlssd.dll` 310.7.128, 310.9.0, 310.9.1 and 310.9.16 are accepted; with another version the game stays
+  on FSR-RR.
 - NR on OpenRR's image does not run in Vulkan games yet.
 - FP8 is RX 9000 only.
 - DOOM: The Dark Ages is not supported: its menu hides DLSS on AMD GPUs.

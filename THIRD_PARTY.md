@@ -70,6 +70,10 @@ SOFTWARE.
   (`asi/src/rr_opti_plugin.*`, the DLSSD provider in `asi/src/rr_asi_main.cpp`), his later kernels in
   `gpu/shaders-aco/`, and the robustness work in `gpu/` and `runtime/`. Each commit with his work carries his name as
   author or co-author and an `OpenRR-ASI:` line with his commit.
+  The ACO records `f9dd26bfe32fa41b.nrp` and `5d43c272cc5f7bfc.nrp` (gfx1201 and gfx1200, Wave64 `d3d_enc0_attr_f_*`,
+  his commit a815201) and their manifest entries come from his OpenRR-ASI release v0.1.7.1plus6
+  (`OpenRR-v0.1.7.1plus6-OptiScaler.zip`, sha256 502af4d304bdb8dc7b90eb7b531fe13c4f4b5e6b73f5c5dd7bacef2b3cdd5b2f),
+  used under the same grant.
 
 ```
 MIT License

@@ -428,10 +428,55 @@ struct GuideStats {
 constexpr int kSlots = 3;
 constexpr int kSubmits = 2 * kSlots;
 
+}  // namespace
+
+// vkd3d-proton's interop interfaces (include/vkd3d_device_vkd3d_ext.idl, LGPL-2.1-or-later, the vkd3d-proton authors),
+// as TheAutomatic's OpenRR-ASI Linux port declares them (asi/src/rr_pe_vkd3d_interop.hpp)
+MIDL_INTERFACE("39da4e09-bd1c-4198-9fae-86bbe3be41fd")
+ID3D12DXVKInteropDevice : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetDXGIAdapter(REFIID iid, void** object) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetInstanceExtensions(UINT* count, const char** extensions) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDeviceExtensions(UINT* count, const char** extensions) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDeviceFeatures(const VkPhysicalDeviceFeatures2** features) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetVulkanHandles(VkInstance* instance, VkPhysicalDevice* physical, VkDevice* device) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetVulkanQueueInfo(ID3D12CommandQueue* queue, VkQueue* vk_queue, UINT32* family) = 0;
+    virtual void STDMETHODCALLTYPE GetVulkanImageLayout(ID3D12Resource* resource, D3D12_RESOURCE_STATES state, VkImageLayout* layout) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetVulkanResourceInfo(ID3D12Resource* resource, UINT64* handle, UINT64* offset) = 0;
+    virtual HRESULT STDMETHODCALLTYPE LockCommandQueue(ID3D12CommandQueue* queue) = 0;
+    virtual HRESULT STDMETHODCALLTYPE UnlockCommandQueue(ID3D12CommandQueue* queue) = 0;
+};
+MIDL_INTERFACE("902d8115-59eb-4406-9518-fe00f991ee65")
+ID3D12DXVKInteropDevice1 : public ID3D12DXVKInteropDevice {
+    virtual HRESULT STDMETHODCALLTYPE GetVulkanResourceInfo1(ID3D12Resource* resource, UINT64* handle, UINT64* offset, VkFormat* format) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateInteropCommandQueue(const D3D12_COMMAND_QUEUE_DESC* desc, UINT32 family, ID3D12CommandQueue** queue) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateInteropCommandAllocator(D3D12_COMMAND_LIST_TYPE type, UINT32 family, ID3D12CommandAllocator** allocator) = 0;
+    virtual HRESULT STDMETHODCALLTYPE BeginVkCommandBufferInterop(ID3D12CommandList* list, VkCommandBuffer* cmd) = 0;
+    virtual HRESULT STDMETHODCALLTYPE EndVkCommandBufferInterop(ID3D12CommandList* list) = 0;
+};
+#ifdef __MINGW32__
+__CRT_UUID_DECL(ID3D12DXVKInteropDevice, 0x39da4e09, 0xbd1c, 0x4198, 0x9f, 0xae, 0x86, 0xbb, 0xe3, 0xbe, 0x41, 0xfd)
+__CRT_UUID_DECL(ID3D12DXVKInteropDevice1, 0x902d8115, 0x59eb, 0x4406, 0x95, 0x18, 0xfe, 0x00, 0xf9, 0x91, 0xee, 0x65)
+#endif
+
+namespace {
+
+// vkd3d-proton (Proton): its interop and the D3D12 queue whose Vulkan queue takes our one-shot submits. Declared before
+// the Device in Ctx so it goes after it: the Device's objects live on vkd3d-proton's VkDevice, which these keep alive.
+struct Vkd3d {
+    ID3D12DXVKInteropDevice1* vi = nullptr;
+    ID3D12CommandQueue* q = nullptr;
+    bool d24s8 = false;   // the GPU has D24_UNORM_S8_UINT (vkd3d-proton makes D24S8 resources D32S8 without it)
+    ~Vkd3d() {
+        if (q) q->Release();
+        if (vi) vi->Release();
+    }
+};
+
 struct Ctx {
     Ctx() { ++g_live; }
     std::mutex m;
     ID3D12Device* d3d = nullptr;
+    std::unique_ptr<Vkd3d> vkd3d;     // set: the frames go through Record into the game's list, on vkd3d-proton's device
     Device dev;
     VkFns fn;
     Kernels kern;                    // ingest, pack
@@ -469,6 +514,7 @@ struct Ctx {
     uint32_t compiler_choice = 0;
     bool aco = false;
     bool aco_strict = false;
+    bool aco_set = false;   // shader_dir holds the ACO set (its weight layout and push ABI), whatever compiles it
     std::string compiler_why;     // the ACO set asked for and not used: why
     I2 out_size{}, max_render{};
     SharedFence toVk, fromVk;
@@ -536,6 +582,7 @@ struct Ctx {
     std::wstring data_dir;
     // Vulkan host backend (ABI 5): dev is the game's device, the frames recorded into its command buffers
     bool vk_host = false;
+    bool tiny_logged = false;          // the render is 16 pixels or fewer on an axis (prepare_network)
     bool small_view = false;           // Vulkan host: a secondary view's feature, the colour scaled without the network
     bool vk_direct_in_req = false;
     bool vk_direct_out_req = false;
@@ -821,7 +868,7 @@ void build_lite(Ctx* c) {
     auto t0 = std::chrono::steady_clock::now();
     auto collect_lt_stems = [&]() {
         std::vector<std::string> req = declared_core_lt_stems();
-        if (!c->aco) std::erase(req, std::string("enc0_stage_32_64_k32_f"));   // the ACO set's reset path only
+        if (!c->aco_set) std::erase(req, std::string("enc0_stage_32_64_k32_f"));   // the ACO set's reset path only
         for (const auto& s : declared_wide_lt_stems()) req.push_back(s);
         if (c->use_d3d || (c->vk_host && c->direct_ok) || c->net.has("d3d_downsample") || c->net.has("d3d_enc0_attr_f")) {
             for (const auto& s : declared_direct_lt_stems()) req.push_back(s);
@@ -849,7 +896,7 @@ void build_lite(Ctx* c) {
             static const std::unordered_set<std::string> default_lx = {
                 "enc0_stage_32_64_f", "dec_up_32_64_64_f", "dec_head_32_64_f", "enc0_stage_32_64_f_w"};
             for (const auto& s : declared_lx_stems()) {
-                if (lt_set.count(s) && (c->aco || default_lx.count(s))) lx_req.push_back(s);
+                if (lt_set.count(s) && (c->aco_set || default_lx.count(s))) lx_req.push_back(s);
             }
             load_named(c, c->net_lx, d, be, "fast_lx", lx_req, "_lx");
             if (c->net_lx.names().size() != lx_req.size())
@@ -1447,7 +1494,7 @@ size_t retired_count();
 template <class F>
 bool prepare_network(Ctx* c, Gpu& d, I2 render, F&& idle) {
     if (c->state != ONR_RR_STATE_FAILED && c->built && !c->engine_ready) {
-        c->engine.set_aco_layout(c->aco);
+        c->engine.set_aco_layout(c->aco_set);
         c->engine.init(d, c->net, c->w, c->dev.info().fp8_coopmat);
         c->engine.set_legacy(c->legacy_llpc ? &c->net_legacy : nullptr);
         c->engine.set_fp8_ok(c->dev.info().fp8_coopmat);
@@ -1464,7 +1511,14 @@ bool prepare_network(Ctx* c, Gpu& d, I2 render, F&& idle) {
     } else if (c->state != ONR_RR_STATE_FAILED && !c->building && !c->built && !c->small_view) {
         start_build(c);
     }
-    const bool network = c->engine_ready && c->state == ONR_RR_STATE_READY && c->engine.kernels() != nullptr;
+    // At 16 pixels or fewer on an axis the padded grid's mirrored rows fold below zero in enc0_attr and the encoder's
+    // embed (a single fold), so those frames get the scaled colour, as while building.
+    const bool tiny = render.x <= 16 || render.y <= 16;
+    if (tiny != c->tiny_logged) {
+        c->tiny_logged = tiny;
+        g_log(tiny ? "render %dx%d: 16 pixels or fewer on an axis, the scaled colour until it grows" : "render %dx%d: the network again", render.x, render.y);
+    }
+    const bool network = c->engine_ready && c->state == ONR_RR_STATE_READY && c->engine.kernels() != nullptr && !tiny;
     if (network && c->lite_want && !c->lite_started.exchange(true)) c->lite_builder = std::thread(build_lite, c);
     // after the mode's build, never beside it
     if (network && !c->aco && c->lite_built && c->f8_host_req && !c->f8_started.exchange(true)) c->f8_builder = std::thread(build_f8, c);
@@ -1825,6 +1879,9 @@ void resolve_compiler(Ctx* c, bool vulkan_backend) {
         c->shader_dir = c->data_dir + L"\\shaders";
         c->dev.set_compiler(false, false, utf8(c->cache_dir), utf8(c->shader_dir));
     }
+    // which set the folder holds (its own reset kernel says so), not which compiler builds it: a -DONR_ACO_SET=ON
+    // stage has the ACO set in shaders and runs it through LLPC
+    c->aco_set = std::filesystem::exists(std::filesystem::path(c->shader_dir) / L"enc0_stage_32_64_k32_f_lt.spv", ec);
     c->compiler_why = c->aco ? std::string() : why;
     g_log("compiler resolved (%s): %s (target=%s, arch=%s, mach=0x%x)%s%s%s", vulkan_backend ? "Vulkan" : "D3D12",
           c->aco ? "ACO, shaders-aco" : "LLPC", aco_target ? aco_target : "none", onr::arch::arch_name(info.arch), info.elf_mach,
@@ -1926,21 +1983,18 @@ void parse_vk_direct_env(bool& want_in, bool& want_out, std::string& label) {
 
 // Vulkan host backend: the game's device adopted, ingest and pack on it (and the self-test), the network built in the
 // background
-void create_vk_host(Ctx* c, const OnrRrVkDevice& v) {
-    if (v.api_version < VK_API_VERSION_1_3) throw std::runtime_error("the game's Vulkan instance is older than 1.3");
-    {
+void create_vk_host(Ctx* c, const HostDevice& h) {
+    if (!c->vkd3d) {
         std::lock_guard l(g_vk_setup_m);
         g_log("Vulkan device setup at the game's vkCreateDevice: %s", g_vk_setup.empty() ? "not seen (the device may lack what the kernels need)" : g_vk_setup.c_str());
     }
-    HostDevice h{static_cast<VkInstance>(v.instance), static_cast<VkPhysicalDevice>(v.physical_device), static_cast<VkDevice>(v.device),
-                 v.queue_family, v.queue_index};
     std::string err;
     if (!c->dev.adopt(h, err)) throw std::runtime_error("Vulkan host device: " + err);
     c->vk_host = true;
     c->lite_has_fp8 = c->dev.info().fp8_coopmat;
     c->dev.set_stamps(g_stamps);
-    g_log("Vulkan host device: %s, driver %s; the runtime's queue: family %u, index %u", c->dev.info().name.c_str(),
-          c->dev.info().driver_info.c_str(), v.queue_family, v.queue_index);
+    g_log("Vulkan host device: %s, driver %s; the runtime's queue: family %u, index %u%s", c->dev.info().name.c_str(),
+          c->dev.info().driver_info.c_str(), h.queue_family, h.queue_index, c->vkd3d ? " (a D3D12 queue of ours, under vkd3d-proton's lock)" : "");
     if (std::string why = gpu_reason(c->dev, c->shader_dir); !why.empty()) throw std::runtime_error(why);
     pick_kernels(c);
     resolve_compiler(c, true);
@@ -2022,6 +2076,72 @@ void create_vk_host(Ctx* c, const OnrRrVkDevice& v) {
     start_build(c);
 }
 
+// Proton: when the game's D3D12 device is vkd3d-proton's, its own VkDevice is the Vulkan host's (a device of our own
+// cannot import vkd3d-proton's shared buffers, and there is no AMD D3D12 driver for the D3D12 backend). The approach of
+// TheAutomatic's OpenRR-ASI Linux port (OpenRR d23944a), here behind Record so a D3D12 host needs nothing new.
+bool vkd3d_open(Ctx* c, HostDevice& h) {
+    ID3D12DXVKInteropDevice1* vi = nullptr;
+    if (FAILED(c->d3d->QueryInterface(__uuidof(ID3D12DXVKInteropDevice1), reinterpret_cast<void**>(&vi))) || !vi) {
+        ID3D12DXVKInteropDevice* old = nullptr;
+        if (SUCCEEDED(c->d3d->QueryInterface(__uuidof(ID3D12DXVKInteropDevice), reinterpret_cast<void**>(&old))) && old) {
+            old->Release();
+            throw std::runtime_error("vkd3d-proton without ID3D12DXVKInteropDevice1 (too old: use a current Proton)");
+        }
+        return false;
+    }
+    c->vkd3d = std::make_unique<Vkd3d>();
+    Vkd3d& x = *c->vkd3d;
+    x.vi = vi;
+    auto hcheck = [](HRESULT r, const char* what) {
+        if (FAILED(r)) throw std::runtime_error(std::string("vkd3d-proton ") + what + " failed");
+    };
+    hcheck(vi->GetVulkanHandles(&h.instance, &h.physical, &h.device), "GetVulkanHandles");
+    if (!h.instance || !h.physical || !h.device) throw std::runtime_error("vkd3d-proton GetVulkanHandles gave no device");
+    // what vkd3d-proton enabled on its device
+    UINT ne = 0;
+    hcheck(vi->GetDeviceExtensions(&ne, nullptr), "GetDeviceExtensions");
+    std::vector<const char*> exts(ne);
+    hcheck(vi->GetDeviceExtensions(&ne, exts.data()), "GetDeviceExtensions");
+    const VkPhysicalDeviceFeatures2* f2 = nullptr;
+    hcheck(vi->GetDeviceFeatures(&f2), "GetDeviceFeatures");
+    const VkPhysicalDeviceVulkan12Features* v12 = nullptr;
+    const VkPhysicalDeviceVulkan13Features* v13 = nullptr;
+    for (auto* s = f2 ? static_cast<const VkBaseInStructure*>(f2->pNext) : nullptr; s; s = s->pNext) {
+        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) v12 = reinterpret_cast<decltype(v12)>(s);
+        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) v13 = reinterpret_cast<decltype(v13)>(s);
+    }
+    if (!v12 || !v13 || !v12->bufferDeviceAddress || !v12->hostQueryReset || !v12->shaderFloat16 || !f2->features.shaderInt64 ||
+        !v13->subgroupSizeControl || !v13->synchronization2)
+        throw std::runtime_error("vkd3d-proton's Vulkan device lacks buffer addresses / query reset / float16 / int64 / subgroup size control / synchronization2");
+    vk_set_device_compute_full_subgroups(h.device, v13->computeFullSubgroups != VK_FALSE);
+    // the kernels are built against what the GPU has; vkd3d-proton enables no workgroup memory explicit layout, and on
+    // Windows' AMD driver the kernels built and ran the same without it (OpenSR's vkd3d-proton check, the RX 9000 set)
+    std::string off;
+    for (const char* e : {VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, VK_KHR_WORKGROUP_MEMORY_EXPLICIT_LAYOUT_EXTENSION_NAME, VK_EXT_SHADER_FLOAT8_EXTENSION_NAME})
+        if (std::none_of(exts.begin(), exts.end(), [&](const char* v) { return v && !strcmp(v, e); })) off += (off.empty() ? "" : ", ") + std::string(e);
+    // our one-shot submits (uploads, fills, the self-test): the Vulkan queue of a D3D12 queue of ours, under its lock
+    D3D12_COMMAND_QUEUE_DESC qd{D3D12_COMMAND_LIST_TYPE_DIRECT};
+    hcheck(c->d3d->CreateCommandQueue(&qd, IID_PPV_ARGS(&x.q)), "CreateCommandQueue");
+    UINT32 fam = 0;
+    hcheck(vi->GetVulkanQueueInfo(x.q, &h.queue, &fam), "GetVulkanQueueInfo");
+    if (!h.queue) throw std::runtime_error("vkd3d-proton GetVulkanQueueInfo gave no queue");
+    h.queue_family = fam;
+    uint32_t nf = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(h.physical, &nf, nullptr);
+    std::vector<VkQueueFamilyProperties> qf(nf);
+    vkGetPhysicalDeviceQueueFamilyProperties(h.physical, &nf, qf.data());
+    for (uint32_t i = 0; fam < nf && i < qf[fam].queueCount; ++i)
+        if (VkQueue q = VK_NULL_HANDLE; vkGetDeviceQueue(h.device, fam, i, &q), q == h.queue) h.queue_index = i;
+    h.queue_lock = [vi, q = x.q] { vi->LockCommandQueue(q); };
+    h.queue_unlock = [vi, q = x.q] { vi->UnlockCommandQueue(q); };
+    VkFormatProperties fp{};
+    vkGetPhysicalDeviceFormatProperties(h.physical, VK_FORMAT_D24_UNORM_S8_UINT, &fp);
+    x.d24s8 = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+    g_log("vkd3d-proton interop: its own Vulkan device, no shared handles%s%s%s", off.empty() ? "" : " (not enabled there: ", off.c_str(),
+          off.empty() ? "" : "; the kernels are built for what the GPU has)");
+    return true;
+}
+
 int32_t Create(const OnrRrCreateInfo* in, void** out) {
     const OnrRrVkDevice* vkd = in && in->size >= ONR_RR_CREATE_INFO_SIZE_V3 ? in->vk_device : nullptr;
     if (!in || !out || in->size < ONR_RR_CREATE_INFO_SIZE_V1 || (!in->d3d12_device && !vkd) || !in->output_width || !in->output_height ||
@@ -2062,7 +2182,16 @@ int32_t Create(const OnrRrCreateInfo* in, void** out) {
         if (in->mode == ONR_RR_MODE_FAITHFUL) g_log("faithful mode asked for: this runtime has only the _f kernels, those it is");
         if (g_guide_stats) g_log("guide statistics on (ONR_RR_GUIDE_STATS): the disocclusion mask and the SSS guide are read back every 3 s");
         if (vkd) {
-            create_vk_host(c, *vkd);
+            if (vkd->api_version < VK_API_VERSION_1_3) throw std::runtime_error("the game's Vulkan instance is older than 1.3");
+            create_vk_host(c, HostDevice{static_cast<VkInstance>(vkd->instance), static_cast<VkPhysicalDevice>(vkd->physical_device),
+                                         static_cast<VkDevice>(vkd->device), vkd->queue_family, vkd->queue_index});
+            *out = c;
+            return ONR_RR_OK;
+        }
+        // Proton: vkd3d-proton's device runs the kernels as the Vulkan host backend, recorded into the game's list
+        if (HostDevice h; vkd3d_open(c, h)) {
+            create_vk_host(c, h);
+            g_log("backend: vkd3d-proton interop, the Vulkan host backend on its device, recorded into the game's list through Record");
             *out = c;
             return ONR_RR_OK;
         }
@@ -2305,8 +2434,18 @@ int32_t check_output_rect(const Ctx& c, const OnrRrTexture& output, uint64_t wid
                     " exceeds output texture " + std::to_string(width) + "x" + std::to_string(height));
 }
 
+// colour, depth and motion vectors left out would give black or garbage frames: the frame is refused instead
+const char* required_guide(int i) {
+    return i == G_COLOR ? "colour" : i == G_DEPTH ? "depth" : i == G_MV ? "motion vectors" : nullptr;
+}
+
+int32_t refuse_guide(const char* name, const char* kind, uint32_t format) {
+    g_log("%s has %s %u, which is not read; the frame is refused", name, kind, format);
+    return fail(ONR_RR_UNSUPPORTED, std::string(name) + " has " + kind + " " + std::to_string(format) + ", which is not read");
+}
+
 // a frame's job: the guides laid out as placed footprints of one buffer from offset 0 (in_bytes in all) and the
-// output's rows (out_bytes); ONR_RR_UNSUPPORTED for an output format that is not written
+// output's rows (out_bytes); ONR_RR_UNSUPPORTED for an output format that is not written or a required guide that is not read
 int32_t plan_job(Ctx* c, const OnrRrFrame* f, std::unique_ptr<Job>& j, D3D12_PLACED_SUBRESOURCE_FOOTPRINT* fp, UINT64& off, UINT64& obytes) {
     j = std::make_unique<Job>();
     j->seq = ++c->seq;
@@ -2339,6 +2478,7 @@ int32_t plan_job(Ctx* c, const OnrRrFrame* f, std::unique_ptr<Job>& j, D3D12_PLA
             auto* im = static_cast<const OnrRrVkImage*>(tex[i]->resource);
             const Tf tf = tf_of_vk(VkFormat(im->format));
             if (tf == TF_NONE || !im->image || !im->width || !im->height) {
+                if (const char* name = required_guide(i)) return refuse_guide(name, "VkFormat", im->format);
                 if (c->last_logged_error.find("vk" + std::to_string(im->format)) == std::string::npos) {
                     c->last_logged_error += " vk" + std::to_string(im->format);
                     g_log("guide %d has VkFormat %u (%ux%u), which is not read; it is left out", i, im->format, im->width, im->height);
@@ -2366,6 +2506,7 @@ int32_t plan_job(Ctx* c, const OnrRrFrame* f, std::unique_ptr<Job>& j, D3D12_PLA
         D3D12_RESOURCE_DESC rd = r->GetDesc();
         Tf tf = tf_of(rd.Format);
         if (tf == TF_NONE) {
+            if (const char* name = required_guide(i)) return refuse_guide(name, "DXGI format", uint32_t(rd.Format));
             if (c->last_logged_error.find(std::to_string(int(rd.Format))) == std::string::npos) {
                 c->last_logged_error += " " + std::to_string(int(rd.Format));
                 g_log("guide %d has DXGI format %d, which is not read; it is left out", i, int(rd.Format));
@@ -2455,7 +2596,7 @@ int32_t RecordInputs(void* ctx, const OnrRrFrame* f, void* list, void** job) {
     auto* c = static_cast<Ctx*>(ctx);
     auto* cl = static_cast<ID3D12GraphicsCommandList*>(list);
     if (c->use_d3d) return fail(ONR_RR_UNSUPPORTED, "RecordInputs: the D3D12 backend runs, use Record");
-    if (c->vk_host) return fail(ONR_RR_UNSUPPORTED, "RecordInputs: the Vulkan host backend runs, use RecordVk");
+    if (c->vk_host) return fail(ONR_RR_UNSUPPORTED, c->vkd3d ? "RecordInputs: vkd3d-proton interop runs, use Record" : "RecordInputs: the Vulkan host backend runs, use RecordVk");
     try {
         std::lock_guard l(c->m);
         if (c->state == ONR_RR_STATE_FAILED) return fail(ONR_RR_FAILED, c->message);
@@ -3412,7 +3553,8 @@ void d3d_copy_output(Ctx* c, const Job& j) {
 int32_t GetBackend(void* ctx, uint32_t* backend) {
     if (!ctx || !backend) return fail(ONR_RR_INVALID_ARGUMENT, "GetBackend: missing arguments");
     auto* c = static_cast<Ctx*>(ctx);
-    *backend = c->vk_host ? ONR_RR_BACKEND_VULKAN_HOST : c->use_d3d ? ONR_RR_BACKEND_D3D12 : ONR_RR_BACKEND_VULKAN;
+    // vkd3d-proton: the host records through Record as on the D3D12 backend
+    *backend = c->vkd3d ? ONR_RR_BACKEND_D3D12 : c->vk_host ? ONR_RR_BACKEND_VULKAN_HOST : c->use_d3d ? ONR_RR_BACKEND_D3D12 : ONR_RR_BACKEND_VULKAN;
     return ONR_RR_OK;
 }
 
@@ -3585,7 +3727,105 @@ int32_t record_d3d12_frame(void* ctx, const OnrRrFrame* f, void* list, uint32_t 
     }
 }
 
+// vkd3d-proton: the Vulkan format a D3D12 texture is read as (typeless ones by their usual view; the depth formats by
+// what vkd3d-proton made them), as TheAutomatic's OpenRR-ASI port maps them. UNDEFINED: the format vkd3d-proton made.
+VkFormat vkd3d_format(DXGI_FORMAT f, D3D12_RESOURCE_FLAGS flags, bool d24s8) {
+    const bool ds = (flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) != 0;
+    switch (f) {
+    case DXGI_FORMAT_R32G8X24_TYPELESS: case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
+        return VK_FORMAT_D32_SFLOAT_S8_UINT;
+    case DXGI_FORMAT_R24G8_TYPELESS: case DXGI_FORMAT_D24_UNORM_S8_UINT: case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
+        return d24s8 ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT_S8_UINT;
+    case DXGI_FORMAT_D32_FLOAT: return VK_FORMAT_D32_SFLOAT;
+    case DXGI_FORMAT_R32_TYPELESS: return ds ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_R32_SFLOAT;
+    case DXGI_FORMAT_D16_UNORM: return VK_FORMAT_D16_UNORM;
+    case DXGI_FORMAT_R16_TYPELESS: return ds ? VK_FORMAT_D16_UNORM : VK_FORMAT_R16_SFLOAT;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R16G16B16A16_TYPELESS: return VK_FORMAT_R16G16B16A16_SFLOAT;
+    case DXGI_FORMAT_R16G16B16A16_UNORM: return VK_FORMAT_R16G16B16A16_UNORM;
+    case DXGI_FORMAT_R16G16B16A16_SNORM: return VK_FORMAT_R16G16B16A16_SNORM;
+    case DXGI_FORMAT_R32G32B32A32_FLOAT: case DXGI_FORMAT_R32G32B32A32_TYPELESS: return VK_FORMAT_R32G32B32A32_SFLOAT;
+    case DXGI_FORMAT_R11G11B10_FLOAT: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    case DXGI_FORMAT_R10G10B10A2_UNORM: case DXGI_FORMAT_R10G10B10A2_TYPELESS: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+    case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_TYPELESS: return VK_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return VK_FORMAT_R8G8B8A8_SRGB;
+    case DXGI_FORMAT_R8G8B8A8_SNORM: return VK_FORMAT_R8G8B8A8_SNORM;
+    case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_TYPELESS: case DXGI_FORMAT_B8G8R8X8_UNORM: case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+        return VK_FORMAT_B8G8R8A8_UNORM;
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB: return VK_FORMAT_B8G8R8A8_SRGB;
+    case DXGI_FORMAT_R16G16_FLOAT: case DXGI_FORMAT_R16G16_TYPELESS: return VK_FORMAT_R16G16_SFLOAT;
+    case DXGI_FORMAT_R16G16_SNORM: return VK_FORMAT_R16G16_SNORM;
+    case DXGI_FORMAT_R16G16_UNORM: return VK_FORMAT_R16G16_UNORM;
+    case DXGI_FORMAT_R32G32_FLOAT: case DXGI_FORMAT_R32G32_TYPELESS: return VK_FORMAT_R32G32_SFLOAT;
+    case DXGI_FORMAT_R32_FLOAT: return VK_FORMAT_R32_SFLOAT;
+    case DXGI_FORMAT_R16_FLOAT: return VK_FORMAT_R16_SFLOAT;
+    case DXGI_FORMAT_R16_UNORM: return VK_FORMAT_R16_UNORM;
+    case DXGI_FORMAT_R8_UNORM: case DXGI_FORMAT_R8_TYPELESS: return VK_FORMAT_R8_UNORM;
+    case DXGI_FORMAT_R9G9B9E5_SHAREDEXP: return VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
+    default: return VK_FORMAT_UNDEFINED;
+    }
+}
+
+int32_t RecordVk(void* ctx, const OnrRrFrame* f, void* cmd);
+
+// vkd3d-proton: a D3D12 frame as a Vulkan one (vkd3d-proton's images, their layouts for the given states), recorded by
+// RecordVk straight into the game's list between two full barriers. No hop: *job stays null (edit is the plain frame).
+int32_t record_vkd3d(Ctx* c, const OnrRrFrame* f, void* list, void** job) {
+    static constexpr OnrRrTexture OnrRrFrame::* kTextures[] = {
+        &OnrRrFrame::color, &OnrRrFrame::diffuse_albedo, &OnrRrFrame::specular_albedo, &OnrRrFrame::normals, &OnrRrFrame::roughness,
+        &OnrRrFrame::depth, &OnrRrFrame::motion, &OnrRrFrame::specular_hit_distance, &OnrRrFrame::specular_ray_direction_hit_distance,
+        &OnrRrFrame::output, &OnrRrFrame::transparency_layer, &OnrRrFrame::transparency_opacity, &OnrRrFrame::disocclusion_mask,
+        &OnrRrFrame::sss_guide, &OnrRrFrame::responsivity_mask, &OnrRrFrame::color_before_transparency, &OnrRrFrame::depth_of_field_guide,
+        &OnrRrFrame::specular_motion, &OnrRrFrame::transparency_motion};
+    if (!f || !list || !job || f->size < ONR_RR_FRAME_SIZE_V1 || !f->color.resource || !f->output.resource)
+        return fail(ONR_RR_INVALID_ARGUMENT, "Record: missing arguments");
+    *job = nullptr;
+    Vkd3d& x = *c->vkd3d;
+    OnrRrFrame vf{};
+    memcpy(&vf, f, std::min<size_t>(f->size, sizeof vf));
+    OnrRrVkImage img[std::size(kTextures)]{};
+    for (size_t i = 0; i < std::size(kTextures); ++i) {
+        OnrRrTexture& t = vf.*kTextures[i];
+        if (!t.resource) continue;
+        auto* res = static_cast<ID3D12Resource*>(t.resource);
+        UINT64 handle = 0, off = 0;
+        VkFormat made = VK_FORMAT_UNDEFINED;
+        if (FAILED(x.vi->GetVulkanResourceInfo1(res, &handle, &off, &made)) || !handle)
+            return fail(ONR_RR_INVALID_ARGUMENT, "Record: vkd3d-proton gave no Vulkan image for texture " + std::to_string(i));
+        VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL;
+        x.vi->GetVulkanImageLayout(res, D3D12_RESOURCE_STATES(t.state), &layout);
+        const D3D12_RESOURCE_DESC d = res->GetDesc();
+        VkFormat fmt = vkd3d_format(d.Format, d.Flags, x.d24s8);
+        if (fmt == VK_FORMAT_UNDEFINED) fmt = made;
+        uint32_t usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (!(d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)) usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+        if (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+        img[i] = {handle, 0, uint32_t(fmt), uint32_t(d.Width), d.Height, 0, 0, usage};
+        t.resource = &img[i];
+        t.state = uint32_t(layout);
+    }
+    auto* cl = onr::unwrap_d3d12_command_list(static_cast<ID3D12GraphicsCommandList*>(list));
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    if (FAILED(x.vi->BeginVkCommandBufferInterop(cl, &cb)) || !cb) {
+        cl->Release();
+        return fail(ONR_RR_FAILED, "Record: vkd3d-proton BeginVkCommandBufferInterop failed");
+    }
+    // everything of the game's before in the list done and seen, and ours before what comes after
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    const int32_t rc = RecordVk(c, &vf, cb);
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    x.vi->EndVkCommandBufferInterop(cl);
+    cl->Release();
+    return rc;
+}
+
 int32_t Record(void* ctx, const OnrRrFrame* f, void* list, uint32_t edit, OnrRrDenoisedImage* image, void** job) {
+    if (ctx && static_cast<Ctx*>(ctx)->vkd3d) {
+        if (image && image->size >= sizeof(OnrRrDenoisedImage)) image->buffer = nullptr;
+        return record_vkd3d(static_cast<Ctx*>(ctx), f, list, job);
+    }
     bool host_bound;
     return record_d3d12_frame(ctx, f, list, edit, image, job, host_bound, false);
 }
@@ -4296,7 +4536,7 @@ int32_t GetInfo(void* ctx, OnrRrInfo* info) {
         copy_str(info->compiler_message, sizeof info->compiler_message, c->aco ? std::string() : c->compiler_why);
     }
     if (info->size >= ONR_RR_INFO_SIZE_V2) {
-        info->backend = c->vk_host ? ONR_RR_BACKEND_VULKAN_HOST : c->use_d3d ? ONR_RR_BACKEND_D3D12 : ONR_RR_BACKEND_VULKAN;
+        info->backend = c->vkd3d ? ONR_RR_BACKEND_D3D12 : c->vk_host ? ONR_RR_BACKEND_VULKAN_HOST : c->use_d3d ? ONR_RR_BACKEND_D3D12 : ONR_RR_BACKEND_VULKAN;
         copy_str(info->backend_message, sizeof info->backend_message, c->use_d3d ? std::string() : c->d3d_message);
     }
     return ONR_RR_OK;
