@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,16 +22,33 @@ class Ini {
 public:
     explicit Ini(std::filesystem::path p) : path_(std::move(p)) {}
 
-    bool refresh() {
+    enum class Refresh { Ready, Missing, Failed };
+
+    Refresh refresh() {
+        writable_ = false;
         WIN32_FILE_ATTRIBUTE_DATA d{};
         const std::string p_u8 = openrr::u8::text(path_);
-        if (!openrr::u8::attributes_ex(p_u8, &d)) return false;
-        const uint64_t s = (uint64_t(d.ftLastWriteTime.dwHighDateTime) << 32) | d.ftLastWriteTime.dwLowDateTime;
-        if (s == stamp_ && !text_.empty()) return false;
+        if (!openrr::u8::attributes_ex(p_u8, &d)) {
+            if (GetLastError() != ERROR_FILE_NOT_FOUND) return Refresh::Failed;
+            stamp_.reset();
+            text_.clear();
+            crlf_ = true;
+            dirty_ = false;
+            writable_ = true;
+            return Refresh::Missing;
+        }
+        const std::pair<uint64_t, uint64_t> s{
+            (uint64_t(d.ftLastWriteTime.dwHighDateTime) << 32) | d.ftLastWriteTime.dwLowDateTime,
+            (uint64_t(d.nFileSizeHigh) << 32) | d.nFileSizeLow,
+        };
+        if (s == stamp_) {
+            writable_ = true;
+            return Refresh::Ready;
+        }
         // Share read-only so concurrent non-atomic writers cause refresh() to fail closed instead of reading a truncated prefix.
         const HANDLE h = openrr::u8::create_file(p_u8, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                                  FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE) return false;
+        if (h == INVALID_HANDLE_VALUE) return Refresh::Failed;
         std::string raw;
         char buf[4096];
         DWORD got = 0;
@@ -39,12 +57,14 @@ public:
             raw.append(buf, got);
         }
         CloseHandle(h);
-        if (!ok) return false;
+        if (!ok) return Refresh::Failed;
         openrr::u8::decode_ini_text(raw);
         stamp_ = s;
         text_ = std::move(raw);
         crlf_ = text_.find("\r\n") != std::string::npos;
-        return true;
+        dirty_ = false;
+        writable_ = true;
+        return Refresh::Ready;
     }
 
     std::string get(const std::string& sec, const std::string& key, const std::string& def = {}) const {
@@ -52,8 +72,9 @@ public:
         std::string cur_s;
         for (size_t at = 0; at < text_.size();) {
             const size_t eol = text_.find('\n', at);
-            const std::string line = text_.substr(at, eol == std::string::npos ? std::string::npos : eol - at);
+            std::string line = text_.substr(at, eol == std::string::npos ? std::string::npos : eol - at);
             at = eol == std::string::npos ? text_.size() : eol + 1;
+            openrr::u8::strip_ini_comment(line);
             const std::string t = trim(line);
             if (t.empty() || t.front() == ';' || t.front() == '#') continue;
             if (t.front() == '[') {
@@ -70,10 +91,13 @@ public:
     }
 
     void set(const std::string& sec, const std::string& key, const std::string& value) {
+        if (!writable_) return;
         const std::string want_s = lower(sec), want_k = lower(key);
         const std::string nl = crlf_ ? "\r\n" : "\n";
         std::string out, cur_s;
         bool done = false;
+        size_t insert_at = std::string::npos;
+        bool insert_needs_nl = false;
         for (size_t at = 0; at < text_.size();) {
             const size_t eol = text_.find('\n', at);
             const std::string line = text_.substr(at, eol == std::string::npos ? std::string::npos : eol - at + 1);
@@ -81,14 +105,16 @@ public:
             const std::string t = trim(line);
             const bool is_comment = t.empty() || t.front() == ';' || t.front() == '#';
             if (!is_comment && t.front() == '[') {
-                if (!done && cur_s == want_s) {
-                    if (!out.empty() && out.back() != '\n') out += nl;
-                    out += key + " = " + value + nl;
-                    done = true;
-                }
                 const auto e = t.find(']');
                 cur_s = lower(trim(t.substr(1, e == std::string::npos ? std::string::npos : e - 1)));
-            } else if (!is_comment && cur_s == want_s) {
+                out += line;
+                if (cur_s == want_s) {
+                    insert_at = out.size();
+                    insert_needs_nl = !out.empty() && out.back() != '\n';
+                }
+                continue;
+            }
+            if (!is_comment && cur_s == want_s) {
                 const auto eq = t.find('=');
                 if (eq != std::string::npos && lower(trim(t.substr(0, eq))) == want_k) {
                     if (!done) {
@@ -97,15 +123,21 @@ public:
                     }
                     continue;
                 }
+                out += line;
+                insert_at = out.size();
+                insert_needs_nl = !out.empty() && out.back() != '\n';
+                continue;
             }
             out += line;
         }
         if (!done) {
-            if (!out.empty() && out.back() != '\n') out += nl;
-            if (cur_s != want_s) {
-                out += nl + "[" + sec + "]" + nl;
+            if (insert_at != std::string::npos) {
+                out.insert(insert_at, (insert_needs_nl ? nl : "") + key + " = " + value + nl);
+            } else {
+                if (!out.empty() && out.back() != '\n') out += nl;
+                if (!out.empty()) out += nl;
+                out += "[" + sec + "]" + nl + key + " = " + value + nl;
             }
-            out += key + " = " + value + nl;
         }
         if (out != text_) {
             text_ = std::move(out);
@@ -114,6 +146,7 @@ public:
     }
 
     bool save(bool notify_config = true) {
+        if (!writable_) return false;
         if (!dirty_) return true;
         const std::string p_u8 = openrr::u8::text(path_);
         const std::string tmp_u8 = p_u8 + ".openrr.tmp";
@@ -142,8 +175,13 @@ public:
         dirty_ = false;
         WIN32_FILE_ATTRIBUTE_DATA d{};
         if (openrr::u8::attributes_ex(p_u8, &d))
-            stamp_ = (uint64_t(d.ftLastWriteTime.dwHighDateTime) << 32) | d.ftLastWriteTime.dwLowDateTime;
-        if (notify_config) openrr::pe::touch_config();
+            stamp_ = std::pair<uint64_t, uint64_t>{
+                (uint64_t(d.ftLastWriteTime.dwHighDateTime) << 32) | d.ftLastWriteTime.dwLowDateTime,
+                (uint64_t(d.nFileSizeHigh) << 32) | d.nFileSizeLow,
+            };
+        else
+            stamp_.reset();
+        if (notify_config) openrr::pe::notify_internal_save(p_u8);
         return true;
     }
 
@@ -159,9 +197,10 @@ private:
 
     std::filesystem::path path_;
     std::string text_;
-    uint64_t stamp_ = 0;
+    std::optional<std::pair<uint64_t, uint64_t>> stamp_;
     bool crlf_ = true;
     bool dirty_ = false;
+    bool writable_ = false;
 };
 
 } // namespace openrr::ini_edit

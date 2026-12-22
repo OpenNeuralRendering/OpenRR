@@ -167,7 +167,7 @@ private:
     std::vector<uint8_t> elf_of(const std::string& spv_path, uint32_t subgroup);
     void bind_kernel(const Kernel& k, const void* push, uint32_t push_size);
     void staged(const Buffer& b, uint64_t off, uint64_t size, const void* data, uint32_t fill_value, bool is_fill);
-    void wait_own();
+    bool wait_own();
 
     ID3D12Device* dev_ = nullptr;
     void* ext_ = nullptr;   // IAmdExtD3DDevice5
@@ -182,6 +182,7 @@ private:
     ID3D12GraphicsCommandList* own_ = nullptr;
     ID3D12Fence* fence_ = nullptr;
     uint64_t fv_ = 0;
+    bool stuck_ = false;   // a list of our queue did not finish in 10 s: its allocator and what it reads stay the GPU's
     struct SlotState {
         uint64_t serial = 0;
         bool own = false;

@@ -152,13 +152,10 @@ enum class FontRepairResult { Unreadable, CustomFont, Ok, Repaired };
 FontRepairResult repair_cjk_font_ini(const std::string& ini_path, const std::string& font_path,
                                      bool allow_create, bool force_font_path, IniStamp* out_stamp) {
     openrr::ini_edit::Ini opti_ini{openrr::u8::path(ini_path)};
-    if (!opti_ini.refresh()) {
-        const DWORD attrs = openrr::u8::attributes(ini_path);
-        const DWORD err = GetLastError();
-        if (!allow_create || attrs != INVALID_FILE_ATTRIBUTES || err != ERROR_FILE_NOT_FOUND) {
-            return FontRepairResult::Unreadable;
-        }
-    }
+    const auto refreshed = opti_ini.refresh();
+    using Refresh = openrr::ini_edit::Ini::Refresh;
+    if (refreshed == Refresh::Failed || (refreshed == Refresh::Missing && !allow_create))
+        return FontRepairResult::Unreadable;
 
     auto strip_ini_val = [](std::string v) {
         v = trim(v);
@@ -166,8 +163,6 @@ FontRepairResult repair_cjk_font_ini(const std::string& ini_path, const std::str
             const size_t end = v.find(v.front(), 1);
             return end != std::string::npos ? v.substr(1, end - 1) : v.substr(1);
         }
-        const size_t c = v.find_first_of(";#");
-        if (c != std::string::npos) v.resize(c);
         return trim(v);
     };
 

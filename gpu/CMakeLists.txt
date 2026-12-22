@@ -15,6 +15,11 @@ find_program(GLSLANG glslangValidator HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
 # ONR_ACO_SET: TheAutomatic's kernels (gpu/shaders-aco, his fastmode-aco.cmake) for the offline ACO records on RX 9000; the
 # stage of that build ships as opennr-rr\shaders-aco. Off: the default set (gpu/shaders), compiled by the driver (LLPC).
 option(ONR_ACO_SET "build the ACO kernel set (gpu/shaders-aco)" OFF)
+# ONR_RADV: the same set for Linux, compiled from its SPIR-V by RADV; its stage ships as opennr-rr\shaders-radv.
+option(ONR_RADV "build the ACO kernel set for RADV (shaders-radv)" OFF)
+if(ONR_RADV)
+    set(ONR_ACO_SET ON)
+endif()
 if(ONR_ACO_SET)
     set(SHADER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/shaders-aco)
 else()
@@ -44,11 +49,24 @@ option(ONR_FP16_ONLY "kernels without FP8 cooperative matrices" OFF)
 # RX 7000 / RDNA 3.5 (shaders/include/onr_frag.glsl): single fragment elements moved in RDNA3's register layout
 # (ONR_GFX11), or through the LDS on any layout (ONR_LDS_COPY, the reference); both FP16 only
 option(ONR_GFX11 "kernels for RDNA3's fragment layout" OFF)
+# the same for Mesa's RADV (include/onr_aco.glsl), same products and order; its stage ships as opennr-rr\shaders-gfx11-radv
+option(ONR_GFX11_RADV "the RDNA3 kernels for RADV" OFF)
+if(ONR_GFX11_RADV)
+    set(ONR_GFX11 ON)
+endif()
 option(ONR_LDS_COPY "kernels that move single fragment elements through the LDS" OFF)
 set(GLSL_EXTRA)
+# ONR_RADV in the kernels: the sigmoid clamp, the per-row history bounds, the SG_SYNC and the constant-index selftest.
+# On D3D12 too since the records were captured again from this form (asi/build/mesa/WSL.md)
+if(ONR_ACO_SET)
+    list(APPEND GLSL_EXTRA -DONR_RADV=1)
+endif()
 if(ONR_GFX11)
     set(ONR_FP16_ONLY ON)
     list(APPEND GLSL_EXTRA -DONR_GFX11=1)
+    if(ONR_GFX11_RADV)
+        list(APPEND GLSL_EXTRA -DONR_ACO_LD=1)
+    endif()
 elseif(ONR_LDS_COPY)
     set(ONR_FP16_ONLY ON)
     list(APPEND GLSL_EXTRA -DLDS_COPY=1)
@@ -281,7 +299,7 @@ target_include_directories(opennr_rr PUBLIC include PRIVATE ${CMAKE_BINARY_DIR}/
 if(LT_ENGINE_DEEP)
     target_compile_definitions(opennr_rr PRIVATE ONR_LT_DEEP="${LT_ENGINE_DEEP}")
 endif()
-target_link_libraries(opennr_rr PUBLIC Vulkan::Vulkan d3d12 dxgi)
+target_link_libraries(opennr_rr PUBLIC Vulkan::Vulkan d3d12 dxgi gdi32)
 add_dependencies(opennr_rr shaders rt_nop)
 
 file(GLOB HARNESS_SRC CONFIGURE_DEPENDS harness/*.cpp)
@@ -327,11 +345,14 @@ endif()
 
 # what ships: the DLL and the kernels it loads, in <build>/stage (OpenNrRrRuntime.dll, opennr-rr/shaders/*.spv)
 set(STAGE_DIR ${CMAKE_BINARY_DIR}/stage)
+# the FLOW kernels (_fl, _fl_lt) stay in the build for ONR_RR_FLOW=1 measurements, out of the package
+set(STAGE_SPVS ${RUNTIME_SPVS} ${LITE_SPVS})
+list(FILTER STAGE_SPVS EXCLUDE REGEX "_fl(_lt)?\\.spv$")
 add_custom_target(runtime_stage
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${STAGE_DIR}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${STAGE_DIR}/opennr-rr/shaders
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:OpenNrRrRuntime> ${STAGE_DIR}
-    COMMAND ${CMAKE_COMMAND} -E copy ${RUNTIME_SPVS} ${LITE_SPVS} ${STAGE_DIR}/opennr-rr/shaders
+    COMMAND ${CMAKE_COMMAND} -E copy ${STAGE_SPVS} ${STAGE_DIR}/opennr-rr/shaders
     DEPENDS OpenNrRrRuntime shaders VERBATIM)
 
 # the OptiScaler plugin (any OptiScaler): openrr-amd.asi, MSVC build of asi/

@@ -25,7 +25,7 @@ target_include_directories(openrr_asi PRIVATE ${GPU}/include ${GPU}/src ${RT}/in
 target_compile_definitions(openrr_asi PRIVATE ONR_RR_BUILDING ONR_RR_STATIC
     OPENRR_BUILD_STAMP="msvc" ONR_LT_DEEP="2,4,2,4" NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 target_compile_options(openrr_asi PRIVATE $<$<COMPILE_LANGUAGE:CXX,C>:/W3 /permissive- /utf-8 /bigobj>)
-target_link_libraries(openrr_asi PRIVATE asi_deps Vulkan::Vulkan d3d12 dxgi ole32 bcrypt version shell32 delayimp)
+target_link_libraries(openrr_asi PRIVATE asi_deps Vulkan::Vulkan d3d12 dxgi gdi32 ole32 bcrypt version shell32 delayimp)
 target_link_options(openrr_asi PRIVATE /DELAYLOAD:vulkan-1.dll /DELAYLOAD:d3d12.dll /DELAYLOAD:dxgi.dll)
 add_dependencies(openrr_asi rt_nop)
 set_target_properties(openrr_asi PROPERTIES OUTPUT_NAME openrr-amd SUFFIX ".asi"

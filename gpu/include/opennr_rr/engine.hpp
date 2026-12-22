@@ -107,7 +107,7 @@ struct CaptureConfig {
     std::string dir;          // UTF-8 path; empty or "auto" -> %LOCALAPPDATA%\OpenRR\captures\<ExeStem>
     int frames = kCaptureDefaultFrames;
     int ref_mode = 1;         // 0 = inputs only, 1 = first+last ref, 2 = all frames ref
-    int start_frame = -1;     // -1 = interactive Ctrl+Shift+F9, >=0 = auto-trigger once at frame N
+    int start_frame = -1;     // -1 = interactive (the capture key, Pause by default), >=0 = auto-trigger once at frame N
     uint64_t min_free_bytes = kCaptureDefaultMinFreeBytes;
 };
 
@@ -324,6 +324,7 @@ private:
         bool clip_report_pending = false;
         bool auto_triggered = false;
         bool hotkey_prev = false;
+        int key = 0x13;              // VK_PAUSE; ONR_RR_CAPTURE_KEY
         bool io_error_logged = false;
         uint32_t next_clip_id = 0;
         uint32_t clip_id = 0;

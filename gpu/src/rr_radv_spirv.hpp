@@ -34,6 +34,12 @@ inline bool is_radv_native_precision_stem(const std::string& stem) {
     return kNativeOnly.count(stem) != 0;
 }
 
+// The wave width the ACO set's kernels were captured at (wave_size in aco/<target>/openrr-d3d12-v1/manifest.json).
+inline uint32_t radv_aco_set_wave(const std::string& stem) {
+    const bool lite = stem.size() > 3 && (stem.compare(stem.size() - 3, 3, "_lt") == 0 || stem.compare(stem.size() - 3, 3, "_lx") == 0);
+    return lite && (stem.rfind("post_", 0) == 0 || stem.rfind("d3d_enc0_attr_f", 0) == 0) ? 64u : 32u;
+}
+
 // Read OpExecutionMode LocalSize.x for the single GLCompute entry point (default "main").
 // Returns 0 on invalid SPIR-V, LocalSizeId, or BuiltIn WorkgroupSize override.
 inline uint32_t spirv_local_size_x(const uint8_t* bytes, size_t size, const char* entry_name = "main") {

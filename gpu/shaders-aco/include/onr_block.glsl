@@ -34,6 +34,14 @@
 #extension GL_EXT_shader_subgroup_extended_types_float16 : require
 #extension GL_EXT_control_flow_attributes : require
 
+// the sigmoid's input: below about -88.7 exp2 gives +Inf and the reciprocal NaN. Clamped in the shaders-radv build; the
+// shipped ACO records are of the plain form
+#ifdef ONR_RADV
+#define SIG_IN(x) max(x, -80.0)
+#else
+#define SIG_IN(x) x
+#endif
+
 #ifndef ENC_K8
 #define ENC_K8 0
 #endif
@@ -553,7 +561,7 @@ uint plane_index(ivec2 p, int c) { return plane_index_sz(p, c, pc.size); }
 #define HEAD_RZ(x) half_rz(x)
 #endif
 float16_t sigmoid16(float16_t d) {
-    precise float e = exp2(float(d) * uintBitsToFloat(0xbfb8aa3bu));
+    precise float e = exp2(SIG_IN(float(d)) * uintBitsToFloat(0xbfb8aa3bu));
     return float16_t(SIG_RCP(e + 1.0));
 }
 
@@ -1229,7 +1237,7 @@ void main() {
             uint pi = uint(p.y * pc.size.x + p.x) * 4u;
             float16_t s = uint16BitsToFloat16(uint16_t(pc.s_dfn));
             for (int c = 0; c < 3; ++c) {
-                precise float e = exp2(float(lds[VH + lid * 16u + uint(c)]) * uintBitsToFloat(0xbfb8aa3bu));
+                precise float e = exp2(SIG_IN(float(lds[VH + lid * 16u + uint(c)])) * uintBitsToFloat(0xbfb8aa3bu));
                 float16_t g = float16_t(rcp_rn(e + 1.0));
                 precise float16_t gs = g * s;
                 precise float16_t v = pc.dfn_in.v[pi + uint(c)] * gs;

@@ -151,7 +151,7 @@ objs=("$out/rr_asi_main.o" "$out/rr_opti_plugin.o" "$out/rr_pe_control.o" "$out/
       "$out/gpu_vk.o" "$out/gpu_d3d12.o" "$out/gpu_kernels.o" "$out/gpu_weights.o" "$out/gpu_engine.o"
       "$out"/mh_*.o)
 
-ldflags=(-ld3d12 -ldxgi -lole32 -lbcrypt -lversion -static -static-libgcc -static-libstdc++)
+ldflags=(-ld3d12 -ldxgi -lgdi32 -lole32 -lbcrypt -lversion -static -static-libgcc -static-libstdc++)
 
 cat > "$out/openrr.def" << 'EOF'
 LIBRARY "openrr-amd.asi"

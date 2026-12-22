@@ -74,6 +74,10 @@ SOFTWARE.
   his commit a815201) and their manifest entries come from his OpenRR-ASI release v0.1.7.1plus6
   (`OpenRR-v0.1.7.1plus6-OptiScaler.zip`, sha256 502af4d304bdb8dc7b90eb7b531fe13c4f4b5e6b73f5c5dd7bacef2b3cdd5b2f),
   used under the same grant.
+  The grant is continuous (it covers his later commits too). Taken under it after 0.2.0, plugin sources only (`asi/src`):
+  f7681ac (new ini keys before the trailing comments, `Language =` uncommented), the plugin part of d3759c1 (fixes from
+  the 0.1.7..0.2.0 review) and the config-reload part of 5d690cc (ini polled by time and size, last good config kept on
+  a bad write). His runtime, presets, weight patches and the OtterRR name are not used.
 
 ```
 MIT License
@@ -135,9 +139,10 @@ SOFTWARE.
 ```
 
 - vkd3d-proton (https://github.com/HansKristian-Work/vkd3d-proton, LGPL-2.1-or-later, the vkd3d-proton authors):
-  the COM interface declarations in `asi/src/rr_pe_vkd3d_interop.hpp` are transcribed from its
-  `vkd3d_command_list_vkd3d_ext.idl` and `vkd3d_device_vkd3d_ext.idl`. LGPL-2.1 code may be used under the GPL
-  (LGPL-2.1 section 3); the full text is at https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html.
+  the COM interface declarations in `asi/src/rr_pe_vkd3d_interop.hpp` and `runtime/src/runtime.cpp` are transcribed from
+  its `vkd3d_command_list_vkd3d_ext.idl` and `vkd3d_device_vkd3d_ext.idl`. LGPL-2.1 code may be used under the GPL
+  (LGPL-2.1 section 3); the full text is at https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html. They stay under
+  the LGPL: an MIT permission we give for this repository does not cover them.
 
 - MinHook (`asi/third_party/minhook/`, BSD-2-Clause, Copyright (C) 2009-2017 Tsuda Kageyu, with the Hacker
   Disassembler Engine notice): full text in its `LICENSE.txt`.

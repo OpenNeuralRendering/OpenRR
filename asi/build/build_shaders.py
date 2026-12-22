@@ -95,7 +95,7 @@ def main():
     fm_defs = parse_fastmode(os.path.join(gpu_dir, "fastmode-aco.cmake" if ns.aco else "fastmode.cmake"))
     lt_defs = {k[len("LT_DEFS_"):]: list(v) for k, v in fm_defs.items() if k.startswith("LT_DEFS_")}
     lx_defs = {k[len("LX_DEFS_"):]: list(v) for k, v in fm_defs.items() if k.startswith("LX_DEFS_")}
-    glsl_extra = []
+    glsl_extra = ["-DONR_RADV=1"] if ns.aco else []   # as gpu/CMakeLists.txt: the ACO set with its fixes
     if gfx11:
         glsl_extra = ["-DONR_GFX11=1", "-DFP8QV=0", "-DSPLIT_C=128"]
         strip_defs = {"LT_UP8=1", "LT_MI8=1", "LT_MLP8=1", "LT_MRG8=1", "LT_EMB8=1",

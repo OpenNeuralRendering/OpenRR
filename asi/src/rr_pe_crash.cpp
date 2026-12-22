@@ -26,6 +26,7 @@ uintptr_t g_host_begin = 0;
 uintptr_t g_host_end = 0;
 std::atomic<int> reports{0};
 std::atomic<bool> dumped{false};
+thread_local bool in_crash_handler = false;
 
 struct LastErrorGuard {
     DWORD err = GetLastError();
@@ -123,20 +124,27 @@ void write_dump(EXCEPTION_POINTERS* ep) {
     static char shown[MAX_PATH * 6];
     const int n8 = WideCharToMultiByte(CP_UTF8, 0, path, -1, shown, int(sizeof shown), nullptr, nullptr);
     if (n8 <= 0) std::snprintf(shown, sizeof shown, "openrr-amd-crash.dmp");
-    log("[openrr]   minidump %s: %s", shown, ok ? "written" : "FAILED");
+    try_log("[openrr]   minidump %s: %s", shown, ok ? "written" : "FAILED");
 }
 
 void report_exception(const char* label, EXCEPTION_POINTERS* ep) {
     const EXCEPTION_RECORD* rec = ep ? ep->ExceptionRecord : nullptr;
     if (!rec) return;
+    if (in_crash_handler) return;
+    in_crash_handler = true;
+    struct ReentrancyGuard {
+        ~ReentrancyGuard() { in_crash_handler = false; }
+    } guard;
     if (reports.fetch_add(1) >= 3) return;
     const DWORD64 at = reinterpret_cast<DWORD64>(rec->ExceptionAddress);
     if (rec->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && rec->NumberParameters >= 2)
-        log("[openrr] %s 0x%08lX (%s 0x%llx) at %s, thread %lu", label, rec->ExceptionCode,
+        try_log("[openrr] %s 0x%08lX (%s 0x%llx) at 0x%llx, thread %lu", label, rec->ExceptionCode,
             rec->ExceptionInformation[0] == 1 ? "write" : rec->ExceptionInformation[0] == 8 ? "execute" : "read",
-            static_cast<unsigned long long>(rec->ExceptionInformation[1]), where(at).c_str(), GetCurrentThreadId());
+            static_cast<unsigned long long>(rec->ExceptionInformation[1]),
+            static_cast<unsigned long long>(at), GetCurrentThreadId());
     else
-        log("[openrr] %s 0x%08lX at %s, thread %lu", label, rec->ExceptionCode, where(at).c_str(), GetCurrentThreadId());
+        try_log("[openrr] %s 0x%08lX at 0x%llx, thread %lu", label, rec->ExceptionCode,
+                static_cast<unsigned long long>(at), GetCurrentThreadId());
 #if defined(_M_X64) || defined(__x86_64__)
     if (ep->ContextRecord) {
         CONTEXT c = *ep->ContextRecord;
@@ -156,7 +164,7 @@ void report_exception(const char* label, EXCEPTION_POINTERS* ep) {
                 c.Rsp += 8;
             }
             if (!c.Rip) break;
-            log("[openrr]   from %s", where(c.Rip).c_str());
+            try_log("[openrr]   from 0x%llx", static_cast<unsigned long long>(c.Rip));
         }
     }
 #endif
@@ -165,7 +173,7 @@ void report_exception(const char* label, EXCEPTION_POINTERS* ep) {
         return e && e[0] == '1';
     }();
     if (dump_enabled) write_dump(ep);
-    flush_log();
+    try_log("[openrr] crash report complete");
 }
 
 LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {

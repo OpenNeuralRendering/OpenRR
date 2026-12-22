@@ -494,7 +494,7 @@ void main() {
                 uint pi = uint(p.y * pc.size.x + p.x); \
                 f16vec4 im = F16x4Buf(uint64_t(pc.dfn_in)).v[pi]; \
                 for (int c = 0; c < 3; ++c) { \
-                    precise float e = exp2(float(dv[c]) * uintBitsToFloat(0xbfb8aa3bu)); \
+                    precise float e = exp2(SIG_IN(float(dv[c])) * uintBitsToFloat(0xbfb8aa3bu)); \
                     float16_t g = float16_t(SIG_RCP(e + 1.0)); \
                     precise float16_t gs = g * sd; \
                     precise float16_t v = im[c] * gs; \

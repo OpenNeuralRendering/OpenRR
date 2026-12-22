@@ -66,7 +66,7 @@
 #define MSTEP(acc, alo, ahi, b) { acc = coopMatMulAdd(alo, b, acc); acc = MC(MH(acc)); acc = coopMatMulAdd(ahi, b, acc); acc = MC(MH(acc)); }
 #define ALOAD(alo, ahi, off, stride) { MA a_; coopMatLoad(a_, lds, off, stride, ROW); alo = a_ * mlo; ahi = a_ * mhi; }
 #endif
-#define GSTEP(acc, alo, ahi, buf, off, stride) { MB b_; coopMatLoad(b_, buf, off, stride, COL); MSTEP(acc, alo, ahi, b_) }
+#define GSTEP(acc, alo, ahi, buf, off, stride) { MB b_; BLD(b_, buf, off, stride, COL); MSTEP(acc, alo, ahi, b_) }
 
 #define NTL (NT / SPLIT)
 #define TILE(i) ((i) * uint(SPLIT) + hf)
@@ -237,21 +237,23 @@
 #endif
 // weights as the A operand: W[n0 .. n0 + 15][k0 .. k0 + 15] row-major
 #if FP8PROTO == 2 && ENC_F32
-#define WSTEP(acc, buf, off, stride, blo, bhi) { MA8 a8_; coopMatLoad(a8_, buf, off, stride, ROW); TSTEP8(acc, a8_, blo) }
+#define WSTEP(acc, buf, off, stride, blo, bhi) { MA8 a8_; BLD(a8_, buf, off, stride, ROW); TSTEP8(acc, a8_, blo) }
 #elif defined(PROF_NOGW)
 #define WSTEP(acc, buf, off, stride, blo, bhi) { MA a_; coopMatLoad(a_, lds, ((off) & 1023u) & ~15u, 16u, ROW); TSTEP(acc, a_, blo, bhi) }
 #else
-#define WSTEP(acc, buf, off, stride, blo, bhi) { MA a_; coopMatLoad(a_, buf, off, stride, ROW); TSTEP(acc, a_, blo, bhi) }
+#define WSTEP(acc, buf, off, stride, blo, bhi) { MA a_; BLD(a_, buf, off, stride, ROW); TSTEP(acc, a_, blo, bhi) }
 #endif
+// the same from the workgroup memory
+#define LSTEP(acc, buf, off, stride, blo, bhi) { MA a_; coopMatLoad(a_, buf, off, stride, ROW); TSTEP(acc, a_, blo, bhi) }
 // bias per row of a transposed accumulator
 ACC bias_acc_t(F16Buf b, uint n0) {
     MH h;
-    coopMatLoad(h, b.v, n0, 0u, COL);
+    BLD(h, b, n0, 0u, COL);
     return ACC(h);
 }
 // DFN pre-activations from the x2^T tiles: d^T [16 gains][16 rows] = dfn x2^T + b, stored as the row body's d
 #define DFN_PRE_T if (hf == 0u) { ACC acc = bias_acc_t(pc.dfn_b, 0u); FOR_NX(DFN_T) coopMatStore(MH(acc), lds, pr, 16u, COL); }
-#define DFN_T(cn, xn, n) { MBP blo, bhi; XPREP(blo, bhi, xn) WSTEP(acc, pc.dfn_w.v, (n) * 16u, ENC_C, blo, bhi) }
+#define DFN_T(cn, xn, n) { MBP blo, bhi; XPREP(blo, bhi, xn) WSTEP(acc, pc.dfn_w, (n) * 16u, ENC_C, blo, bhi) }
 // SPLIT 2: the two subgroups of a row tile both hold all x^T tiles; each accumulates half of the output tiles
 // (own tile i is tile i + NO hf) and they exchange them through XS, one 16x16 block per tile and row tile
 #define NO (NT / SPLIT)
@@ -589,12 +591,12 @@ void main() {
     float16_t ls2 = uint16BitsToFloat16(uint16_t(pc.ls >> 16));
 #if !ENC_F32
     MA mlo, mhi;
-    coopMatLoad(mlo, pc.mask.v, 0u, 16u, ROW);
-    coopMatLoad(mhi, pc.mask.v, 256u, 16u, ROW);
+    BLD(mlo, pc.mask, 0u, 16u, ROW);
+    BLD(mhi, pc.mask, 256u, 16u, ROW);
 #if TR
     MB mblo, mbhi;
-    coopMatLoad(mblo, pc.mask.v, 0u, 16u, COL);
-    coopMatLoad(mbhi, pc.mask.v, 256u, 16u, COL);
+    BLD(mblo, pc.mask, 0u, 16u, COL);
+    BLD(mbhi, pc.mask, 256u, 16u, COL);
 #endif
 #endif
     U32View xw = U32View(uint64_t(pc.x));
@@ -628,7 +630,7 @@ void main() {
         for (uint k = 0u; k < 4u * ENC_CIN; k += 16u) {
             MA alo, ahi;
             ALOAD(alo, ahi, QV + r0 * 4u * ENC_CIN + k, 4u * ENC_CIN)
-#define STEP_MI(cn, n) GSTEP(cn, alo, ahi, pc.mrg_w.v, ENC_CO * 4u * ENC_C + (n) * 16u * 4u * ENC_CIN + k, 4u * ENC_CIN)
+#define STEP_MI(cn, n) GSTEP(cn, alo, ahi, pc.mrg_w, ENC_CO * 4u * ENC_C + (n) * 16u * 4u * ENC_CIN + k, 4u * ENC_CIN)
             FOR_NT(STEP_MI)
         }
 #define STORE_X(cn, n) coopMatStore(MH(cn), lds, XS + r0 * ENC_C + (n) * 16u, ENC_C, ROW);
@@ -653,7 +655,7 @@ void main() {
         for (uint k = 0u; k < ENC_CP; k += 16u) {
             MA alo, ahi;
             ALOAD(alo, ahi, UPLO + k, ENC_CP)
-            GSTEP(acc, alo, ahi, pc.up_w.v, (pos * ENC_C + nt * 16u) * ENC_CP + k, ENC_CP)
+            GSTEP(acc, alo, ahi, pc.up_w, (pos * ENC_C + nt * 16u) * ENC_CP + k, ENC_CP)
         }
         coopMatStore(MH(acc), lds, UPU + pos * 16u * ENC_C + nt * 16u, ENC_C, ROW);
     }
@@ -752,12 +754,12 @@ void main() {
         BLOAD(b0l, b0h, pr) BLOAD(b1l, b1h, pr + 16u) BLOAD(b2l, b2h, pr + 32u)
         ACC e0 = bias_acc_t(pc.mrg_b, 0u), e1 = bias_acc_t(pc.mrg_b, 16u), e2 = bias_acc_t(pc.mrg_b, 32u), e3 = bias_acc_t(pc.mrg_b, 48u);
         // K = 48: attributes 43..63 are zeros, the fourth step would add nothing
-#define EMB1T(e, n) WSTEP(e, pc.mrg_w.v, (n) * 1024u, 64u, b0l, b0h) WSTEP(e, pc.mrg_w.v, (n) * 1024u + 16u, 64u, b1l, b1h)         WSTEP(e, pc.mrg_w.v, (n) * 1024u + 32u, 64u, b2l, b2h)
+#define EMB1T(e, n) WSTEP(e, pc.mrg_w, (n) * 1024u, 64u, b0l, b0h) WSTEP(e, pc.mrg_w, (n) * 1024u + 16u, 64u, b1l, b1h)         WSTEP(e, pc.mrg_w, (n) * 1024u + 32u, 64u, b2l, b2h)
         EMB1T(e0, 0u) EMB1T(e1, 1u) EMB1T(e2, 2u) EMB1T(e3, 3u)
 #define GELU_E(e, bl, bh) { MH g = MH(e); for (int i = 0; i < g.length(); i += 2) { f16vec2 q = gelu2(f16vec2(g[i], g[i + 1])); g[i] = q.x, g[i + 1] = q.y; } BPREP(bl, bh, g) }
         GELU_E(e0, b0l, b0h) GELU_E(e1, b1l, b1h) GELU_E(e2, b2l, b2h) GELU_E(e3, b3l, b3h)
         ACC f0 = bias_acc_t(pc.mrg_b, 64u), f1 = bias_acc_t(pc.mrg_b, 80u);
-#define EMB2T(e, n) WSTEP(e, pc.mrg_w.v, 4096u + (n) * 1024u, 64u, b0l, b0h) WSTEP(e, pc.mrg_w.v, 4096u + (n) * 1024u + 16u, 64u, b1l, b1h)         WSTEP(e, pc.mrg_w.v, 4096u + (n) * 1024u + 32u, 64u, b2l, b2h) WSTEP(e, pc.mrg_w.v, 4096u + (n) * 1024u + 48u, 64u, b3l, b3h)
+#define EMB2T(e, n) WSTEP(e, pc.mrg_w, 4096u + (n) * 1024u, 64u, b0l, b0h) WSTEP(e, pc.mrg_w, 4096u + (n) * 1024u + 16u, 64u, b1l, b1h)         WSTEP(e, pc.mrg_w, 4096u + (n) * 1024u + 32u, 64u, b2l, b2h) WSTEP(e, pc.mrg_w, 4096u + (n) * 1024u + 48u, 64u, b3l, b3h)
         EMB2T(f0, 0u) EMB2T(f1, 1u)
         x0 = MH(f0), x1 = MH(f1);
     }
@@ -766,8 +768,8 @@ void main() {
         MA a0l, a0h, a1l, a1h, a2l, a2h, a3l, a3h;
         ALOAD(a0l, a0h, pr, SST) ALOAD(a1l, a1h, pr + 16u, SST) ALOAD(a2l, a2h, pr + 32u, SST) ALOAD(a3l, a3h, pr + 48u, SST)
         ACC e0 = bias_acc(pc.mrg_b, 0u), e1 = bias_acc(pc.mrg_b, 16u), e2 = bias_acc(pc.mrg_b, 32u), e3 = bias_acc(pc.mrg_b, 48u);
-#define EMB1(e, n) GSTEP(e, a0l, a0h, pc.mrg_w.v, (n) * 1024u, 64u) GSTEP(e, a1l, a1h, pc.mrg_w.v, (n) * 1024u + 16u, 64u) \
-        GSTEP(e, a2l, a2h, pc.mrg_w.v, (n) * 1024u + 32u, 64u) GSTEP(e, a3l, a3h, pc.mrg_w.v, (n) * 1024u + 48u, 64u)
+#define EMB1(e, n) GSTEP(e, a0l, a0h, pc.mrg_w, (n) * 1024u, 64u) GSTEP(e, a1l, a1h, pc.mrg_w, (n) * 1024u + 16u, 64u) \
+        GSTEP(e, a2l, a2h, pc.mrg_w, (n) * 1024u + 32u, 64u) GSTEP(e, a3l, a3h, pc.mrg_w, (n) * 1024u + 48u, 64u)
         EMB1(e0, 0u) EMB1(e1, 1u) EMB1(e2, 2u) EMB1(e3, 3u)
         SG_SYNC();
 #define GELU_ST(e, n) { MH h = MH(e); for (int i = 0; i < h.length(); ++i) h[i] = gelu_poly(h[i]); coopMatStore(h, lds, pr + (n) * 16u, SST, ROW); }
@@ -775,8 +777,8 @@ void main() {
         SG_SYNC();
         ALOAD(a0l, a0h, pr, SST) ALOAD(a1l, a1h, pr + 16u, SST) ALOAD(a2l, a2h, pr + 32u, SST) ALOAD(a3l, a3h, pr + 48u, SST)
         ACC x0 = bias_acc(pc.mrg_b, 64u), x1 = bias_acc(pc.mrg_b, 80u);
-#define EMB2(e, n) GSTEP(e, a0l, a0h, pc.mrg_w.v, 4096u + (n) * 1024u, 64u) GSTEP(e, a1l, a1h, pc.mrg_w.v, 4096u + (n) * 1024u + 16u, 64u) \
-        GSTEP(e, a2l, a2h, pc.mrg_w.v, 4096u + (n) * 1024u + 32u, 64u) GSTEP(e, a3l, a3h, pc.mrg_w.v, 4096u + (n) * 1024u + 48u, 64u)
+#define EMB2(e, n) GSTEP(e, a0l, a0h, pc.mrg_w, 4096u + (n) * 1024u, 64u) GSTEP(e, a1l, a1h, pc.mrg_w, 4096u + (n) * 1024u + 16u, 64u) \
+        GSTEP(e, a2l, a2h, pc.mrg_w, 4096u + (n) * 1024u + 32u, 64u) GSTEP(e, a3l, a3h, pc.mrg_w, 4096u + (n) * 1024u + 48u, 64u)
         EMB2(x0, 0u) EMB2(x1, 1u)
         coopMatStore(MH(x0), lds, XS + r0 * 32u, 32u, ROW);
         coopMatStore(MH(x1), lds, XS + r0 * 32u + 16u, 32u, ROW);
@@ -857,7 +859,7 @@ void main() {
 #else
             F16Buf wqv = F16Buf(hf == 0u ? uint64_t(pc.in_a) : uint64_t(pc.in_b));
             ACC a0 = ACC(0.0), a1 = ACC(0.0);
-#define QV_T2(cn, xn, n) { MBP blo, bhi; XPREP(blo, bhi, xn)             WSTEP(a0, wqv.v, hd * 32u * ENC_C + (n) * 16u, ENC_C, blo, bhi) WSTEP(a1, wqv.v, (hd * 32u + 16u) * ENC_C + (n) * 16u, ENC_C, blo, bhi) }
+#define QV_T2(cn, xn, n) { MBP blo, bhi; XPREP(blo, bhi, xn)             WSTEP(a0, wqv, hd * 32u * ENC_C + (n) * 16u, ENC_C, blo, bhi) WSTEP(a1, wqv, (hd * 32u + 16u) * ENC_C + (n) * 16u, ENC_C, blo, bhi) }
             FOR_NX(QV_T2)
 #endif
             qh0 = MH(a0), qh1 = MH(a1);
@@ -878,8 +880,8 @@ void main() {
 #else
         ACC q0 = ACC(0.0), q1 = ACC(0.0), v0 = ACC(0.0), v1 = ACC(0.0);
 #define QV_T(cn, xn, n) { MBP blo, bhi; XPREP(blo, bhi, xn) \
-            WSTEP(q0, pc.in_a.v, hd * 32u * ENC_C + (n) * 16u, ENC_C, blo, bhi) WSTEP(q1, pc.in_a.v, (hd * 32u + 16u) * ENC_C + (n) * 16u, ENC_C, blo, bhi) \
-            WSTEP(v0, pc.in_b.v, hd * 32u * ENC_C + (n) * 16u, ENC_C, blo, bhi) WSTEP(v1, pc.in_b.v, (hd * 32u + 16u) * ENC_C + (n) * 16u, ENC_C, blo, bhi) }
+            WSTEP(q0, pc.in_a, hd * 32u * ENC_C + (n) * 16u, ENC_C, blo, bhi) WSTEP(q1, pc.in_a, (hd * 32u + 16u) * ENC_C + (n) * 16u, ENC_C, blo, bhi) \
+            WSTEP(v0, pc.in_b, hd * 32u * ENC_C + (n) * 16u, ENC_C, blo, bhi) WSTEP(v1, pc.in_b, (hd * 32u + 16u) * ENC_C + (n) * 16u, ENC_C, blo, bhi) }
 #if VROW
         // V_h not transposed: x as the A operand (the x^T tile copied), W_v^T as B; V [rows][dims] stored COL is V_h^T
 #if ENC_F32
@@ -889,9 +891,9 @@ void main() {
 #endif
 #undef QV_T
 #define QV_T(cn, xn, n) { MBP blo, bhi; XPREP(blo, bhi, xn) \
-            WSTEP(q0, pc.in_a.v, hd * 32u * ENC_C + (n) * 16u, ENC_C, blo, bhi) WSTEP(q1, pc.in_a.v, (hd * 32u + 16u) * ENC_C + (n) * 16u, ENC_C, blo, bhi) \
+            WSTEP(q0, pc.in_a, hd * 32u * ENC_C + (n) * 16u, ENC_C, blo, bhi) WSTEP(q1, pc.in_a, (hd * 32u + 16u) * ENC_C + (n) * 16u, ENC_C, blo, bhi) \
             MA alo, ahi; XA(alo, ahi, xn) \
-            GSTEP(v0, alo, ahi, pc.in_b.v, hd * 32u * ENC_C + (n) * 16u, ENC_C) GSTEP(v1, alo, ahi, pc.in_b.v, (hd * 32u + 16u) * ENC_C + (n) * 16u, ENC_C) }
+            GSTEP(v0, alo, ahi, pc.in_b, hd * 32u * ENC_C + (n) * 16u, ENC_C) GSTEP(v1, alo, ahi, pc.in_b, (hd * 32u + 16u) * ENC_C + (n) * 16u, ENC_C) }
 #endif
         FOR_NX(QV_T)
 #endif
@@ -909,13 +911,13 @@ void main() {
 #endif
         // S^T [64 keys][16 rows] = Q_keys Q_own^T + bias^T, four key tiles
         MH bh;
-        coopMatLoad(bh, pc.bias.v, hd * 4096u + r0 * 64u, 64u, COL);
+        BLD(bh, pc.bias, hd * 4096u + r0 * 64u, 64u, COL);
         ACC s0 = ACC(bh);
-        coopMatLoad(bh, pc.bias.v, hd * 4096u + r0 * 64u + 16u, 64u, COL);
+        BLD(bh, pc.bias, hd * 4096u + r0 * 64u + 16u, 64u, COL);
         ACC s1 = ACC(bh);
-        coopMatLoad(bh, pc.bias.v, hd * 4096u + r0 * 64u + 32u, 64u, COL);
+        BLD(bh, pc.bias, hd * 4096u + r0 * 64u + 32u, 64u, COL);
         ACC s2 = ACC(bh);
-        coopMatLoad(bh, pc.bias.v, hd * 4096u + r0 * 64u + 48u, 64u, COL);
+        BLD(bh, pc.bias, hd * 4096u + r0 * 64u + 48u, 64u, COL);
         ACC s3 = ACC(bh);
         WG_SYNC();
 #if SPLIT == 2
@@ -927,11 +929,11 @@ void main() {
         {
             MBP blo, bhi;
             BPREP(blo, bhi, qh0)
-            IFK(rt, 0u) { WSTEP(s0, lds, qb, QST, blo, bhi) } IFK(rt, 1u) { WSTEP(s1, lds, qb + 16u * QST, QST, blo, bhi) }
-            IFK(rt, 2u) { WSTEP(s2, lds, qb + 32u * QST, QST, blo, bhi) } IFK(rt, 3u) { WSTEP(s3, lds, qb + 48u * QST, QST, blo, bhi) }
+            IFK(rt, 0u) { LSTEP(s0, lds, qb, QST, blo, bhi) } IFK(rt, 1u) { LSTEP(s1, lds, qb + 16u * QST, QST, blo, bhi) }
+            IFK(rt, 2u) { LSTEP(s2, lds, qb + 32u * QST, QST, blo, bhi) } IFK(rt, 3u) { LSTEP(s3, lds, qb + 48u * QST, QST, blo, bhi) }
             BPREP(blo, bhi, qh1)
-            IFK(rt, 0u) { WSTEP(s0, lds, qb + 16u, QST, blo, bhi) } IFK(rt, 1u) { WSTEP(s1, lds, qb + 16u * QST + 16u, QST, blo, bhi) }
-            IFK(rt, 2u) { WSTEP(s2, lds, qb + 32u * QST + 16u, QST, blo, bhi) } IFK(rt, 3u) { WSTEP(s3, lds, qb + 48u * QST + 16u, QST, blo, bhi) }
+            IFK(rt, 0u) { LSTEP(s0, lds, qb + 16u, QST, blo, bhi) } IFK(rt, 1u) { LSTEP(s1, lds, qb + 16u * QST + 16u, QST, blo, bhi) }
+            IFK(rt, 2u) { LSTEP(s2, lds, qb + 32u * QST + 16u, QST, blo, bhi) } IFK(rt, 3u) { LSTEP(s3, lds, qb + 48u * QST + 16u, QST, blo, bhi) }
         }
         // softmax in registers. On RDNA4 lane (h, row) holds keys 16 kt + 8 h + e of tile kt, element e: column class e,
         // group a = 2 kt + h. Per class: ((a0 + a2) + (a4 + a6)) + ((a1 + a3) + (a5 + a7)), the even groups in
@@ -985,18 +987,18 @@ void main() {
             MH oh = MH(o0);
             BPREP(blo, bhi, oh)
 #if SPLIT == 2
-#define OUT_T0(cn, i) WSTEP(cn, pc.wout.v, WT_OUT(TO(i) * 16u * ENC_X + hd * 32u), WS_OUT, blo, bhi)
+#define OUT_T0(cn, i) WSTEP(cn, pc.wout, WT_OUT(TO(i) * 16u * ENC_X + hd * 32u), WS_OUT, blo, bhi)
             FOR_NO(OUT_T0)
             oh = MH(o1);
             BPREP(blo, bhi, oh)
-#define OUT_T1(cn, i) WSTEP(cn, pc.wout.v, WT_OUT(TO(i) * 16u * ENC_X + hd * 32u + 16u), WS_OUT, blo, bhi)
+#define OUT_T1(cn, i) WSTEP(cn, pc.wout, WT_OUT(TO(i) * 16u * ENC_X + hd * 32u + 16u), WS_OUT, blo, bhi)
             FOR_NO(OUT_T1)
 #else
-#define OUT_T0(cn, xn, n) WSTEP(cn, pc.wout.v, WT_OUT((n) * 16u * ENC_X + hd * 32u), WS_OUT, blo, bhi)
+#define OUT_T0(cn, xn, n) WSTEP(cn, pc.wout, WT_OUT((n) * 16u * ENC_X + hd * 32u), WS_OUT, blo, bhi)
             FOR_NX(OUT_T0)
             oh = MH(o1);
             BPREP(blo, bhi, oh)
-#define OUT_T1(cn, xn, n) WSTEP(cn, pc.wout.v, WT_OUT((n) * 16u * ENC_X + hd * 32u + 16u), WS_OUT, blo, bhi)
+#define OUT_T1(cn, xn, n) WSTEP(cn, pc.wout, WT_OUT((n) * 16u * ENC_X + hd * 32u + 16u), WS_OUT, blo, bhi)
             FOR_NX(OUT_T1)
 #endif
         }
@@ -1059,7 +1061,7 @@ void main() {
     for (uint j = 0u; j < LT_HID; j += 32u) {
         uint jt = j + 16u * hf;
         ACC h0 = bias_acc_t(pc.fc1_b, jt);
-#define FC1_T2(cn, xn, n) { MBP blo, bhi; XPREP(blo, bhi, xn) WSTEP(h0, pc.fc1.v, WT_FC1(jt * ENC_C + (n) * 16u), WS_FC1, blo, bhi) }
+#define FC1_T2(cn, xn, n) { MBP blo, bhi; XPREP(blo, bhi, xn) WSTEP(h0, pc.fc1, WT_FC1(jt * ENC_C + (n) * 16u), WS_FC1, blo, bhi) }
         FOR_NX(FC1_T2)
         MH g = MH(h0);
         for (int i = 0; i < g.length(); i += 2) { f16vec2 q = gelu2(f16vec2(g[i], g[i + 1])); g[i] = q.x, g[i + 1] = q.y; }
@@ -1073,7 +1075,7 @@ void main() {
             coopMatLoad(gb, lds, hb + 256u, 16u, ROW);
             BPREP(b0l, b0h, ga) BPREP(b1l, b1h, gb)
         }
-#define FC2_T2(cn, i) WSTEP(cn, pc.fc2.v, WT_FC2(TO(i) * 16u * HID + j), WS_FC2, b0l, b0h) WSTEP(cn, pc.fc2.v, WT_FC2(TO(i) * 16u * HID + j + 16u), WS_FC2, b1l, b1h)
+#define FC2_T2(cn, i) WSTEP(cn, pc.fc2, WT_FC2(TO(i) * 16u * HID + j), WS_FC2, b0l, b0h) WSTEP(cn, pc.fc2, WT_FC2(TO(i) * 16u * HID + j + 16u), WS_FC2, b1l, b1h)
         FOR_NO(FC2_T2)
     }
 #endif
@@ -1101,7 +1103,7 @@ void main() {
 #define F1W(acc, off, xn) W8T(acc, pc.fc1, E4T_FC1(off), xn##_8)
 #else
 #define X1Q_T(cn, xn, n)
-#define F1W(acc, off, xn) { MB b_; CPB(b_, xn) MA a_; coopMatLoad(a_, pc.fc1.v, WT_FC1(off), 16u, ROW); acc = coopMatMulAdd(a_, b_, acc); }
+#define F1W(acc, off, xn) { MB b_; CPB(b_, xn) MA a_; BLD(a_, pc.fc1, WT_FC1(off), 16u, ROW); acc = coopMatMulAdd(a_, b_, acc); }
 #endif
 #if LT_F8FC & 2
 #define F2B QB8
@@ -1110,7 +1112,7 @@ void main() {
 #define F2B MB
 #undef G8B
 #define G8B(b, h) { [[unroll]] for (int i_ = 0; i_ < 8; i_ += 4) { vec4 r_ = gelu4(vec4(h[i_], h[i_ + 1], h[i_ + 2], h[i_ + 3]) F8XMUL) F8INV;         b[i_] = float16_t(r_.x), b[i_ + 1] = float16_t(r_.y), b[i_ + 2] = float16_t(r_.z), b[i_ + 3] = float16_t(r_.w); } }
-#define F2W(acc, off, g) { MA a_; coopMatLoad(a_, pc.fc2.v, WT_FC2(off), 16u, ROW); acc = coopMatMulAdd(a_, g, acc); }
+#define F2W(acc, off, g) { MA a_; BLD(a_, pc.fc2, WT_FC2(off), 16u, ROW); acc = coopMatMulAdd(a_, g, acc); }
 #endif
     FOR_NX(X1Q_T)
 #define FC2B8_T(cn, xn, n) QC8 cn##_8 = QC8(bias_acc_t(pc.fc2_b, (n) * 16u)) F8INV;
@@ -1148,11 +1150,11 @@ void main() {
 #if MLP64
         ACC h2 = bias_acc_t(pc.fc1_b, j + 32u), h3 = bias_acc_t(pc.fc1_b, j + 48u);
 #define FC1_T(cn, xn, n) { MBP blo, bhi; XPREP(blo, bhi, xn) \
-            WSTEP(h0, pc.fc1.v, WT_FC1(j * ENC_C + (n) * 16u), WS_FC1, blo, bhi) WSTEP(h1, pc.fc1.v, WT_FC1((j + 16u) * ENC_C + (n) * 16u), WS_FC1, blo, bhi) \
-            WSTEP(h2, pc.fc1.v, WT_FC1((j + 32u) * ENC_C + (n) * 16u), WS_FC1, blo, bhi) WSTEP(h3, pc.fc1.v, WT_FC1((j + 48u) * ENC_C + (n) * 16u), WS_FC1, blo, bhi) }
+            WSTEP(h0, pc.fc1, WT_FC1(j * ENC_C + (n) * 16u), WS_FC1, blo, bhi) WSTEP(h1, pc.fc1, WT_FC1((j + 16u) * ENC_C + (n) * 16u), WS_FC1, blo, bhi) \
+            WSTEP(h2, pc.fc1, WT_FC1((j + 32u) * ENC_C + (n) * 16u), WS_FC1, blo, bhi) WSTEP(h3, pc.fc1, WT_FC1((j + 48u) * ENC_C + (n) * 16u), WS_FC1, blo, bhi) }
 #else
 #define FC1_T(cn, xn, n) { MBP blo, bhi; XPREP(blo, bhi, xn) \
-            WSTEP(h0, pc.fc1.v, WT_FC1(j * ENC_C + (n) * 16u), WS_FC1, blo, bhi) WSTEP(h1, pc.fc1.v, WT_FC1((j + 16u) * ENC_C + (n) * 16u), WS_FC1, blo, bhi) }
+            WSTEP(h0, pc.fc1, WT_FC1(j * ENC_C + (n) * 16u), WS_FC1, blo, bhi) WSTEP(h1, pc.fc1, WT_FC1((j + 16u) * ENC_C + (n) * 16u), WS_FC1, blo, bhi) }
 #endif
         FOR_NX(FC1_T)
 #define GELU_TT(h, g) MH g = MH(h); for (int i = 0; i < g.length(); i += 2) { f16vec2 q = gelu2(f16vec2(g[i], g[i + 1])); g[i] = q.x, g[i + 1] = q.y; }
@@ -1163,10 +1165,10 @@ void main() {
         GELU_TT(h2, g2) GELU_TT(h3, g3)
         MBP b2l, b2h, b3l, b3h;
         BPREP(b2l, b2h, g2) BPREP(b3l, b3h, g3)
-#define FC2_T(cn, xn, n) WSTEP(cn, pc.fc2.v, WT_FC2((n) * 16u * HID + j), WS_FC2, b0l, b0h) WSTEP(cn, pc.fc2.v, WT_FC2((n) * 16u * HID + j + 16u), WS_FC2, b1l, b1h) \
-            WSTEP(cn, pc.fc2.v, WT_FC2((n) * 16u * HID + j + 32u), WS_FC2, b2l, b2h) WSTEP(cn, pc.fc2.v, WT_FC2((n) * 16u * HID + j + 48u), WS_FC2, b3l, b3h)
+#define FC2_T(cn, xn, n) WSTEP(cn, pc.fc2, WT_FC2((n) * 16u * HID + j), WS_FC2, b0l, b0h) WSTEP(cn, pc.fc2, WT_FC2((n) * 16u * HID + j + 16u), WS_FC2, b1l, b1h) \
+            WSTEP(cn, pc.fc2, WT_FC2((n) * 16u * HID + j + 32u), WS_FC2, b2l, b2h) WSTEP(cn, pc.fc2, WT_FC2((n) * 16u * HID + j + 48u), WS_FC2, b3l, b3h)
 #else
-#define FC2_T(cn, xn, n) WSTEP(cn, pc.fc2.v, WT_FC2((n) * 16u * HID + j), WS_FC2, b0l, b0h) WSTEP(cn, pc.fc2.v, WT_FC2((n) * 16u * HID + j + 16u), WS_FC2, b1l, b1h)
+#define FC2_T(cn, xn, n) WSTEP(cn, pc.fc2, WT_FC2((n) * 16u * HID + j), WS_FC2, b0l, b0h) WSTEP(cn, pc.fc2, WT_FC2((n) * 16u * HID + j + 16u), WS_FC2, b1l, b1h)
 #endif
         FOR_NX(FC2_T)
     }
@@ -1222,7 +1224,7 @@ void main() {
 #else
     // ---------------- attention, head by head; the out projection accumulates over the heads (K = 32 h + k)
 #define DECL_OUT(cn, n) ACC cn = bias_acc(pc.out_b, (n) * 16u);
-#define STEP_OUT(cn, n) GSTEP(cn, alo, ahi, pc.wout.v, (n) * 16u * ENC_X + hd * 32u + k, ENC_X)
+#define STEP_OUT(cn, n) GSTEP(cn, alo, ahi, pc.wout, (n) * 16u * ENC_X + hd * 32u + k, ENC_X)
     FOR_NT(DECL_OUT)
     HD_UNROLL for (uint hd = 0u; hd < LT_HEADS; ++hd) {
 #if QV_BUFS == 1
@@ -1239,8 +1241,8 @@ void main() {
             for (uint k = 0u; k < ENC_C; k += 16u) {
                 MA alo, ahi;
                 ALOAD(alo, ahi, XS + r0 * ENC_C + k, ENC_C)
-                GSTEP(q0, alo, ahi, wq.v, hd * 32u * ENC_C + k, ENC_C)
-                GSTEP(q1, alo, ahi, wq.v, (hd * 32u + 16u) * ENC_C + k, ENC_C)
+                GSTEP(q0, alo, ahi, wq, hd * 32u * ENC_C + k, ENC_C)
+                GSTEP(q1, alo, ahi, wq, (hd * 32u + 16u) * ENC_C + k, ENC_C)
             }
             uint ob = (hf == 0u ? qb : vb) + r0 * 32u;
             coopMatStore(MH(q0), lds, ob, 32u, ROW);
@@ -1252,10 +1254,10 @@ void main() {
             for (uint k = 0u; k < ENC_C; k += 16u) {
                 MA alo, ahi;
                 ALOAD(alo, ahi, XS + r0 * ENC_C + k, ENC_C)
-                GSTEP(q0, alo, ahi, pc.in_a.v, hd * 32u * ENC_C + k, ENC_C)
-                GSTEP(q1, alo, ahi, pc.in_a.v, (hd * 32u + 16u) * ENC_C + k, ENC_C)
-                GSTEP(v0, alo, ahi, pc.in_b.v, hd * 32u * ENC_C + k, ENC_C)
-                GSTEP(v1, alo, ahi, pc.in_b.v, (hd * 32u + 16u) * ENC_C + k, ENC_C)
+                GSTEP(q0, alo, ahi, pc.in_a, hd * 32u * ENC_C + k, ENC_C)
+                GSTEP(q1, alo, ahi, pc.in_a, (hd * 32u + 16u) * ENC_C + k, ENC_C)
+                GSTEP(v0, alo, ahi, pc.in_b, hd * 32u * ENC_C + k, ENC_C)
+                GSTEP(v1, alo, ahi, pc.in_b, (hd * 32u + 16u) * ENC_C + k, ENC_C)
             }
             coopMatStore(MH(q0), lds, qb + r0 * 32u, 32u, ROW);
             coopMatStore(MH(q1), lds, qb + r0 * 32u + 16u, 32u, ROW);
@@ -1269,9 +1271,9 @@ void main() {
             // score tiles 2 hf, 2 hf + 1 of the own rows
             uint n0 = 32u * hf;
             MH bh;
-            coopMatLoad(bh, pc.bias.v, hd * 4096u + r0 * 64u + n0, 64u, ROW);
+            BLD(bh, pc.bias, hd * 4096u + r0 * 64u + n0, 64u, ROW);
             ACC s0 = ACC(bh);
-            coopMatLoad(bh, pc.bias.v, hd * 4096u + r0 * 64u + n0 + 16u, 64u, ROW);
+            BLD(bh, pc.bias, hd * 4096u + r0 * 64u + n0 + 16u, 64u, ROW);
             ACC s1 = ACC(bh);
             WG_SYNC();
             for (uint k = 0u; k < 32u; k += 16u) {
@@ -1290,13 +1292,13 @@ void main() {
 #else
         {
             MH bh;
-            coopMatLoad(bh, pc.bias.v, hd * 4096u + r0 * 64u, 64u, ROW);
+            BLD(bh, pc.bias, hd * 4096u + r0 * 64u, 64u, ROW);
             ACC s0 = ACC(bh);
-            coopMatLoad(bh, pc.bias.v, hd * 4096u + r0 * 64u + 16u, 64u, ROW);
+            BLD(bh, pc.bias, hd * 4096u + r0 * 64u + 16u, 64u, ROW);
             ACC s1 = ACC(bh);
-            coopMatLoad(bh, pc.bias.v, hd * 4096u + r0 * 64u + 32u, 64u, ROW);
+            BLD(bh, pc.bias, hd * 4096u + r0 * 64u + 32u, 64u, ROW);
             ACC s2 = ACC(bh);
-            coopMatLoad(bh, pc.bias.v, hd * 4096u + r0 * 64u + 48u, 64u, ROW);
+            BLD(bh, pc.bias, hd * 4096u + r0 * 64u + 48u, 64u, ROW);
             ACC s3 = ACC(bh);
             WG_SYNC();
             for (uint k = 0u; k < 32u; k += 16u) {
@@ -1416,8 +1418,8 @@ void main() {
             for (uint k = 0u; k < ENC_C; k += 16u) {
                 MA alo, ahi;
                 ALOAD(alo, ahi, XS + r0 * ENC_C + k, ENC_C)
-                GSTEP(h0, alo, ahi, pc.fc1.v, j0 * ENC_C + k, ENC_C)
-                GSTEP(h1, alo, ahi, pc.fc1.v, (j0 + 16u) * ENC_C + k, ENC_C)
+                GSTEP(h0, alo, ahi, pc.fc1, j0 * ENC_C + k, ENC_C)
+                GSTEP(h1, alo, ahi, pc.fc1, (j0 + 16u) * ENC_C + k, ENC_C)
             }
 #define GELU_T(h, n) { MH g = MH(h); for (int i = 0; i < g.length(); i += 2) { f16vec2 q = gelu2(f16vec2(g[i], g[i + 1])); g[i] = q.x, g[i + 1] = q.y; } \
             coopMatStore(g, lds, pr + (n) * 16u, SST, ROW); }
@@ -1429,8 +1431,8 @@ void main() {
         ALOAD(a1l, a1h, pr + 16u, SST)
         ALOAD(a2l, a2h, pr + 32u, SST)
         ALOAD(a3l, a3h, pr + 48u, SST)
-#define STEP_FC2(cn, n) GSTEP(cn, a0l, a0h, pc.fc2.v, (n) * 16u * HID + j, HID) GSTEP(cn, a1l, a1h, pc.fc2.v, (n) * 16u * HID + j + 16u, HID) \
-        GSTEP(cn, a2l, a2h, pc.fc2.v, (n) * 16u * HID + j + 32u, HID) GSTEP(cn, a3l, a3h, pc.fc2.v, (n) * 16u * HID + j + 48u, HID)
+#define STEP_FC2(cn, n) GSTEP(cn, a0l, a0h, pc.fc2, (n) * 16u * HID + j, HID) GSTEP(cn, a1l, a1h, pc.fc2, (n) * 16u * HID + j + 16u, HID) \
+        GSTEP(cn, a2l, a2h, pc.fc2, (n) * 16u * HID + j + 32u, HID) GSTEP(cn, a3l, a3h, pc.fc2, (n) * 16u * HID + j + 48u, HID)
         FOR_NT(STEP_FC2)
         WG_SYNC();
     }
@@ -1442,10 +1444,10 @@ void main() {
             for (uint k = 0u; k < ENC_C; k += 16u) {
                 MA alo, ahi;
                 ALOAD(alo, ahi, XS + r0 * ENC_C + k, ENC_C)
-                GSTEP(h0, alo, ahi, pc.fc1.v, j * ENC_C + k, ENC_C)
-                GSTEP(h1, alo, ahi, pc.fc1.v, (j + 16u) * ENC_C + k, ENC_C)
-                GSTEP(h2, alo, ahi, pc.fc1.v, (j + 32u) * ENC_C + k, ENC_C)
-                GSTEP(h3, alo, ahi, pc.fc1.v, (j + 48u) * ENC_C + k, ENC_C)
+                GSTEP(h0, alo, ahi, pc.fc1, j * ENC_C + k, ENC_C)
+                GSTEP(h1, alo, ahi, pc.fc1, (j + 16u) * ENC_C + k, ENC_C)
+                GSTEP(h2, alo, ahi, pc.fc1, (j + 32u) * ENC_C + k, ENC_C)
+                GSTEP(h3, alo, ahi, pc.fc1, (j + 48u) * ENC_C + k, ENC_C)
             }
 #define GELU_T(h, n) { MH g = MH(h); for (int i = 0; i < g.length(); i += 2) { f16vec2 q = gelu2(f16vec2(g[i], g[i + 1])); g[i] = q.x, g[i + 1] = q.y; }             coopMatStore(g, lds, pr + (n) * 16u, SST, ROW); }
             GELU_T(h0, 0u) GELU_T(h1, 1u) GELU_T(h2, 2u) GELU_T(h3, 3u)
@@ -1456,7 +1458,7 @@ void main() {
         ALOAD(a1l, a1h, pr + 16u, SST)
         ALOAD(a2l, a2h, pr + 32u, SST)
         ALOAD(a3l, a3h, pr + 48u, SST)
-#define STEP_FC2(cn, n) GSTEP(cn, a0l, a0h, pc.fc2.v, (n) * 16u * HID + j, HID) GSTEP(cn, a1l, a1h, pc.fc2.v, (n) * 16u * HID + j + 16u, HID)         GSTEP(cn, a2l, a2h, pc.fc2.v, (n) * 16u * HID + j + 32u, HID) GSTEP(cn, a3l, a3h, pc.fc2.v, (n) * 16u * HID + j + 48u, HID)
+#define STEP_FC2(cn, n) GSTEP(cn, a0l, a0h, pc.fc2, (n) * 16u * HID + j, HID) GSTEP(cn, a1l, a1h, pc.fc2, (n) * 16u * HID + j + 16u, HID)         GSTEP(cn, a2l, a2h, pc.fc2, (n) * 16u * HID + j + 32u, HID) GSTEP(cn, a3l, a3h, pc.fc2, (n) * 16u * HID + j + 48u, HID)
         FOR_NT(STEP_FC2)
         SG_SYNC();
     }
@@ -1467,8 +1469,8 @@ void main() {
             for (uint k = 0u; k < ENC_C; k += 16u) {
                 MA alo, ahi;
                 ALOAD(alo, ahi, XS + r0 * ENC_C + k, ENC_C)
-                GSTEP(h0, alo, ahi, pc.fc1.v, j * ENC_C + k, ENC_C)
-                GSTEP(h1, alo, ahi, pc.fc1.v, (j + 16u) * ENC_C + k, ENC_C)
+                GSTEP(h0, alo, ahi, pc.fc1, j * ENC_C + k, ENC_C)
+                GSTEP(h1, alo, ahi, pc.fc1, (j + 16u) * ENC_C + k, ENC_C)
             }
             MH g0 = MH(h0), g1 = MH(h1);
             for (int i = 0; i < g0.length(); i += 2) {
@@ -1482,7 +1484,7 @@ void main() {
         MA a0l, a0h, a1l, a1h;
         ALOAD(a0l, a0h, pr, SST)
         ALOAD(a1l, a1h, pr + 16u, SST)
-#define STEP_FC2(cn, n) GSTEP(cn, a0l, a0h, pc.fc2.v, (n) * 16u * HID + j, HID) GSTEP(cn, a1l, a1h, pc.fc2.v, (n) * 16u * HID + j + 16u, HID)
+#define STEP_FC2(cn, n) GSTEP(cn, a0l, a0h, pc.fc2, (n) * 16u * HID + j, HID) GSTEP(cn, a1l, a1h, pc.fc2, (n) * 16u * HID + j + 16u, HID)
         FOR_NT(STEP_FC2)
         SG_SYNC();
     }
@@ -1518,7 +1520,7 @@ void main() {
         for (uint k = 0u; k < ENC_C; k += 16u) {
             MA alo, ahi;
             ALOAD(alo, ahi, XS + r0 * ENC_C + k, ENC_C)
-            GSTEP(acc, alo, ahi, pc.dfn_w.v, k, ENC_C)
+            GSTEP(acc, alo, ahi, pc.dfn_w, k, ENC_C)
         }
         if (hf == 0u) coopMatStore(MH(acc), lds, pr, 16u, ROW);
     }
@@ -1549,6 +1551,10 @@ void main() {
             }
             precise float16_t ow = sk.w * omg;
             o.w = min(ow, 65504.0hf);
+#if DEC_HEAD
+            // dfn_out is 0 when the DFN image is not exported (as in onr_block_w1.glsl)
+            if (uint64_t(pc.dfn_out) != 0ul)
+#endif
             F16x4Buf(uint64_t(pc.dfn_out)).v[pi >> 2] = o;
 #if DEC_HEAD
             if (p.x < pc.out_w) {
@@ -1607,7 +1613,7 @@ void main() {
         for (uint k = 0u; k < ENC_C; k += 16u) {
             MA alo, ahi;
             ALOAD(alo, ahi, XS + r0 * ENC_C + k, ENC_C)
-            GSTEP(acc, alo, ahi, pc.dfn_w.v, k, ENC_C)
+            GSTEP(acc, alo, ahi, pc.dfn_w, k, ENC_C)
         }
         if (hf == 0u) coopMatStore(MH(acc), lds, pr, 16u, ROW);
     }
@@ -1623,7 +1629,7 @@ void main() {
             float16_t sd = uint16BitsToFloat16(uint16_t(pc.s_dfn));
             f16vec4 im = F16x4Buf(uint64_t(pc.dfn_in)).v[pi];
             for (int c = 0; c < 3; ++c) {
-                precise float e = exp2(float(lds[pr + ln * 16u + uint(c)]) * uintBitsToFloat(0xbfb8aa3bu));
+                precise float e = exp2(max(float(lds[pr + ln * 16u + uint(c)]), -80.0) * uintBitsToFloat(0xbfb8aa3bu));
                 float16_t g = float16_t(rcp_rn(e + 1.0));
                 precise float16_t gs = g * sd;
                 precise float16_t v = im[c] * gs;
@@ -1685,7 +1691,7 @@ void main() {
 #else
             ALOAD(alo, ahi, QV + k, 4u * ENC_C)
 #endif
-            GSTEP(acc, alo, ahi, pc.mrg_w.v, WT_MRG(nt * 16u * 4u * ENC_C + k), WS_MRG)
+            GSTEP(acc, alo, ahi, pc.mrg_w, WT_MRG(nt * 16u * 4u * ENC_C + k), WS_MRG)
         }
         coopMatStore(MH(acc), lds, MO + nt * 16u, ENC_CO, ROW);
     }

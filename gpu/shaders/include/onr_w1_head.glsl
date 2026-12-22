@@ -8,33 +8,35 @@
 #define QV_TOK(xt, qa, qb, va, vb) { MB b_; XPB(b_, xt) MMA(qa, wa0, b_) Q2_IF { MMA(qb, wa1, b_) } \
             MA a_; XPA(a_, xt) MMA(va, a_, wb0) MMA(vb, a_, wb1) }
 #define QV_K(n, xa, xb, xc, xd) { MA wa0, wa1; MB wb0, wb1; \
-            coopMatLoad(wa0, pc.in_a.v, QA_LR(wq + (n) * 16u), ENC_C, ROW); Q2_IF { coopMatLoad(wa1, pc.in_a.v, wq + 16u * ENC_C + (n) * 16u, ENC_C, ROW); } \
-            coopMatLoad(wb0, pc.in_b.v, VB_LR(wq + (n) * 16u), ENC_C, COL); coopMatLoad(wb1, pc.in_b.v, VB_LR(wq + 16u * ENC_C + (n) * 16u), ENC_C, COL); \
+            BLD(wa0, pc.in_a, QA_LR(wq + (n) * 16u), ENC_C, ROW); Q2_IF { BLD(wa1, pc.in_a, wq + 16u * ENC_C + (n) * 16u, ENC_C, ROW); } \
+            BLD(wb0, pc.in_b, VB_LR(wq + (n) * 16u), ENC_C, COL); BLD(wb1, pc.in_b, VB_LR(wq + 16u * ENC_C + (n) * 16u), ENC_C, COL); \
             QV_TOK(xa, q00, q01, v00, v01) QV_TOK(xb, q10, q11, v10, v11) QV_TOK(xc, q20, q21, v20, v21) QV_TOK(xd, q30, q31, v30, v31) }
         QV_K(0u, x00, x10, x20, x30)
         QV_K(1u, x01, x11, x21, x31)
+        PACKQ(q00) PACKQ(q10) PACKQ(q20) PACKQ(q30) PACKQ(q01) PACKQ(q11) PACKQ(q21) PACKQ(q31)
+        PACKQ(v00) PACKQ(v10) PACKQ(v20) PACKQ(v30) PACKQ(v01) PACKQ(v11) PACKQ(v21) PACKQ(v31)
 #ifndef LT_VO
         // out projection fragments of the head: [channel tile][dim tile], K = 32 hd + dims
         MA wo00, wo01, wo10, wo11;
-        coopMatLoad(wo00, pc.wout.v, WT_OUT(hd * 32u), WS_OUT, ROW);
-        coopMatLoad(wo01, pc.wout.v, WT_OUT(hd * 32u + 16u), WS_OUT, ROW);
-        coopMatLoad(wo10, pc.wout.v, WT_OUT(16u * ENC_X + hd * 32u), WS_OUT, ROW);
-        coopMatLoad(wo11, pc.wout.v, WT_OUT(16u * ENC_X + hd * 32u + 16u), WS_OUT, ROW);
+        BLD(wo00, pc.wout, WT_OUT(hd * 32u), WS_OUT, ROW);
+        BLD(wo01, pc.wout, WT_OUT(hd * 32u + 16u), WS_OUT, ROW);
+        BLD(wo10, pc.wout, WT_OUT(16u * ENC_X + hd * 32u), WS_OUT, ROW);
+        BLD(wo11, pc.wout, WT_OUT(16u * ENC_X + hd * 32u + 16u), WS_OUT, ROW);
 #endif
         // own token tile: S^T [64 keys][16] = Q_keys Q_own^T + bias^T, softmax in registers (the transposed body's
         // tree), O^T = V^T P^T, then the out projection into its accumulators
 #define ATT(r0_, qo0, qo1, ca0, ca1) { \
             MH bh; \
-            coopMatLoad(bh, pc.bias.v, hd * 4096u + (r0_) * 64u, 64u, COL); ACC s0 = ACC(bh); \
-            coopMatLoad(bh, pc.bias.v, hd * 4096u + (r0_) * 64u + 16u, 64u, COL); ACC s1 = ACC(bh); \
-            coopMatLoad(bh, pc.bias.v, hd * 4096u + (r0_) * 64u + 32u, 64u, COL); ACC s2 = ACC(bh); \
-            coopMatLoad(bh, pc.bias.v, hd * 4096u + (r0_) * 64u + 48u, 64u, COL); ACC s3 = ACC(bh); \
-            { MB b_; MA a_; CPB(b_, qo0) \
-              IFK((r0_) >> 4, 0u) { CPA(a_, q00) MMA(s0, a_, b_) } IFK((r0_) >> 4, 1u) { CPA(a_, q10) MMA(s1, a_, b_) } \
-              IFK((r0_) >> 4, 2u) { CPA(a_, q20) MMA(s2, a_, b_) } IFK((r0_) >> 4, 3u) { CPA(a_, q30) MMA(s3, a_, b_) } \
-              Q2_IF { CPB(b_, qo1) \
-              IFK((r0_) >> 4, 0u) { CPA(a_, q01) MMA(s0, a_, b_) } IFK((r0_) >> 4, 1u) { CPA(a_, q11) MMA(s1, a_, b_) } \
-              IFK((r0_) >> 4, 2u) { CPA(a_, q21) MMA(s2, a_, b_) } IFK((r0_) >> 4, 3u) { CPA(a_, q31) MMA(s3, a_, b_) } } } \
+            BLD(bh, pc.bias, hd * 4096u + (r0_) * 64u, 64u, COL); ACC s0 = ACC(bh); \
+            BLD(bh, pc.bias, hd * 4096u + (r0_) * 64u + 16u, 64u, COL); ACC s1 = ACC(bh); \
+            BLD(bh, pc.bias, hd * 4096u + (r0_) * 64u + 32u, 64u, COL); ACC s2 = ACC(bh); \
+            BLD(bh, pc.bias, hd * 4096u + (r0_) * 64u + 48u, 64u, COL); ACC s3 = ACC(bh); \
+            { MB b_; MA a_; CPBQ(b_, qo0) \
+              IFK((r0_) >> 4, 0u) { CPAQ(a_, q00) MMA(s0, a_, b_) } IFK((r0_) >> 4, 1u) { CPAQ(a_, q10) MMA(s1, a_, b_) } \
+              IFK((r0_) >> 4, 2u) { CPAQ(a_, q20) MMA(s2, a_, b_) } IFK((r0_) >> 4, 3u) { CPAQ(a_, q30) MMA(s3, a_, b_) } \
+              Q2_IF { CPBQ(b_, qo1) \
+              IFK((r0_) >> 4, 0u) { CPAQ(a_, q01) MMA(s0, a_, b_) } IFK((r0_) >> 4, 1u) { CPAQ(a_, q11) MMA(s1, a_, b_) } \
+              IFK((r0_) >> 4, 2u) { CPAQ(a_, q21) MMA(s2, a_, b_) } IFK((r0_) >> 4, 3u) { CPAQ(a_, q31) MMA(s3, a_, b_) } } } \
             MH p0 = MH(s0), p1 = MH(s1), p2 = MH(s2), p3 = MH(s3); \
             f16vec2 e2[4]; \
             [[unroll]] for (int e = 0; e < 8; e += 2) { \
@@ -60,17 +62,17 @@
 // the value path is linear: V_h already through wout_h in_b_h (Engine::upload_stage), so P V_h goes straight into the out
 // accumulators, without the 16 products per head of the out projection
 #define ATT_OUT(r0_, o0, o1) { MB b_; MA a_; \
-              IFK((r0_) >> 4, 0u) { CPB(b_, p0) CPA(a_, v00) MMA(o0, a_, b_) CPA(a_, v01) MMA(o1, a_, b_) } \
-              IFK((r0_) >> 4, 1u) { CPB(b_, p1) CPA(a_, v10) MMA(o0, a_, b_) CPA(a_, v11) MMA(o1, a_, b_) } \
-              IFK((r0_) >> 4, 2u) { CPB(b_, p2) CPA(a_, v20) MMA(o0, a_, b_) CPA(a_, v21) MMA(o1, a_, b_) } \
-              IFK((r0_) >> 4, 3u) { CPB(b_, p3) CPA(a_, v30) MMA(o0, a_, b_) CPA(a_, v31) MMA(o1, a_, b_) } }
+              IFK((r0_) >> 4, 0u) { CPB(b_, p0) CPAQ(a_, v00) MMA(o0, a_, b_) CPAQ(a_, v01) MMA(o1, a_, b_) } \
+              IFK((r0_) >> 4, 1u) { CPB(b_, p1) CPAQ(a_, v10) MMA(o0, a_, b_) CPAQ(a_, v11) MMA(o1, a_, b_) } \
+              IFK((r0_) >> 4, 2u) { CPB(b_, p2) CPAQ(a_, v20) MMA(o0, a_, b_) CPAQ(a_, v21) MMA(o1, a_, b_) } \
+              IFK((r0_) >> 4, 3u) { CPB(b_, p3) CPAQ(a_, v30) MMA(o0, a_, b_) CPAQ(a_, v31) MMA(o1, a_, b_) } }
 #else
 #define ATT_OUT(r0_, ca0, ca1) ACC o0 = ACC(0.0), o1 = ACC(0.0); \
             { MB b_; MA a_; \
-              IFK((r0_) >> 4, 0u) { CPB(b_, p0) CPA(a_, v00) MMA(o0, a_, b_) CPA(a_, v01) MMA(o1, a_, b_) } \
-              IFK((r0_) >> 4, 1u) { CPB(b_, p1) CPA(a_, v10) MMA(o0, a_, b_) CPA(a_, v11) MMA(o1, a_, b_) } \
-              IFK((r0_) >> 4, 2u) { CPB(b_, p2) CPA(a_, v20) MMA(o0, a_, b_) CPA(a_, v21) MMA(o1, a_, b_) } \
-              IFK((r0_) >> 4, 3u) { CPB(b_, p3) CPA(a_, v30) MMA(o0, a_, b_) CPA(a_, v31) MMA(o1, a_, b_) } \
+              IFK((r0_) >> 4, 0u) { CPB(b_, p0) CPAQ(a_, v00) MMA(o0, a_, b_) CPAQ(a_, v01) MMA(o1, a_, b_) } \
+              IFK((r0_) >> 4, 1u) { CPB(b_, p1) CPAQ(a_, v10) MMA(o0, a_, b_) CPAQ(a_, v11) MMA(o1, a_, b_) } \
+              IFK((r0_) >> 4, 2u) { CPB(b_, p2) CPAQ(a_, v20) MMA(o0, a_, b_) CPAQ(a_, v21) MMA(o1, a_, b_) } \
+              IFK((r0_) >> 4, 3u) { CPB(b_, p3) CPAQ(a_, v30) MMA(o0, a_, b_) CPAQ(a_, v31) MMA(o1, a_, b_) } \
               MH oh = MH(o0); CPB(b_, oh) MMA(ca0, wo00, b_) MMA(ca1, wo10, b_) \
               oh = MH(o1); CPB(b_, oh) MMA(ca0, wo01, b_) MMA(ca1, wo11, b_) }
 #endif
@@ -78,8 +80,8 @@
         // LT_SYM: the weights before the normalisation are symmetric (S = Q Q^T + a symmetric bias), so a pair of token tiles
         // goes through the bias, S and the exponential once. The upper tile's [keys][own] is the lower one's transposed, and an
         // accumulator copied is the A operand of its transpose: one product with the identity gives it back as an accumulator
-#define E_DIR(p, T, K) { coopMatLoad(p, pc.bias.v, hd * 4096u + uint(T) * 1024u + uint(K) * 16u, 64u, COL); \
-            { MB b_; MA a_; CPB(b_, q##T##0) CPA(a_, q##K##0) MMA(p, a_, b_) Q2_IF { CPB(b_, q##T##1) CPA(a_, q##K##1) MMA(p, a_, b_) } } \
+#define E_DIR(p, T, K) { BLD(p, pc.bias, hd * 4096u + uint(T) * 1024u + uint(K) * 16u, 64u, COL); \
+            { MB b_; MA a_; CPBQ(b_, q##T##0) CPAQ(a_, q##K##0) MMA(p, a_, b_) Q2_IF { CPBQ(b_, q##T##1) CPAQ(a_, q##K##1) MMA(p, a_, b_) } } \
             [[unroll]] for (int e = 0; e < 8; e += 2) { f16vec2 t_ = unpackFloat2x16(exp_bits2(f16vec2(p[e], p[e + 1]))); p[e] = t_.x, p[e + 1] = t_.y; } }
 #define E_UP(T, K) MH e##T##K = MH(0.0); if (KEPT(uint(T), uint(K)) && (lv##T || lv##K)) E_DIR(e##T##K, T, K)
 #define E_OWN(p, T) MH p = MH(0.0); E_DIR(p, T, T)

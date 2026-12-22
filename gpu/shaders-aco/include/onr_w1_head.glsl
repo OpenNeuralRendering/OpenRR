@@ -268,7 +268,7 @@
 #ifdef LT_W1_ELO_LDS
 // Bit-exact 0-ULP LDS transpose of upper exp(S) tile (stride=16 -> single ds_write_b128; frees idb)
 #define E_LO(p, T, K) MH p = MH(0.0); if (KEPT(uint(T), uint(K))) { \
-            coopMatStore(e##K##T, lds, 0u, 16u, COL); SG_SYNC(); coopMatLoad(p, lds, 0u, 16u, ROW); }
+            coopMatStore(e##K##T, lds, 0u, 16u, COL); SG_SYNC(); coopMatLoad(p, lds, 0u, 16u, ROW); SG_SYNC_RADV(); }
 #else
 #define E_LO(p, T, K) MH p = MH(0.0); if (KEPT(uint(T), uint(K))) { MA a_; CPA(a_, e##K##T) MMA(p, a_, idb) }
 #endif

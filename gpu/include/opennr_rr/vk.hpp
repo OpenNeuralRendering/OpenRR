@@ -189,6 +189,8 @@ public:
     static constexpr uint32_t kViewSlots = 64;
     void use_views(uint32_t slot = 0);
     void set_view(uint32_t index, VkImageView view, VkImageLayout layout);
+    // a view of one mip and layer for the bound recording, destroyed once the recording retires; null when refused
+    VkImageView recording_view(VkImage img, VkFormat fmt, VkImageAspectFlags aspect, uint32_t mip, uint32_t layer, VkImageUsageFlags usage);
     bool pool_retired(VkQueryPool q);
     bool all_retired();
     size_t view_pool_count() const { return vpools_.size(); }
@@ -196,6 +198,8 @@ public:
 
     // Native Vulkan ACO compiler selection (VK_KHR_pipeline_binary)
     void set_compiler(bool aco, bool strict = false, const std::string& cache_dir = {}, const std::string& shader_dir = {});
+    // RADV: load() gives every kernel the wave width of its offline ACO record (the ACO set), except under set_llpc_loads
+    void set_radv_aco_set(bool on) { radv_aco_set_ = on; }
     void set_compiler_log(std::function<void(const std::string&)> log);
     bool aco() const { return aco_; }
     bool aco_ready() const;
@@ -330,6 +334,7 @@ private:
     VkSampler tex_smp_ = VK_NULL_HANDLE;            // separated binding 1 sampler for fresh sets
     bool aco_ = false;
     bool aco_strict_ = false;
+    bool radv_aco_set_ = false;
     std::string cache_dir_, shader_dir_, aco_reason_;
     std::function<void(const std::string&)> aco_log_;
     std::unique_ptr<PipelineBinaryLoader> aco_state_;

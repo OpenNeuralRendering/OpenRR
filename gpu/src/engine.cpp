@@ -730,7 +730,11 @@ void Engine::record_net(const EngineFrame& f, const Guides& g, uint64_t dfn_out,
     Enc0BlockInput bi{f.render, internal_, ds_, {f.jitter[0], f.jitter[1]}, {prev_jitter_[0], prev_jitter_[1]},
                       {f.mv_scale[0], f.mv_scale[1]}, {mvo[0], mvo[1]}, w2v, v2c, pw2v, pv2c, W.enc0_scalars, f.depth_sign};
     auto blk = enc0_block(bi);
-    if (fresh_) d.fill(expo_[old], 0, 4, 0);
+    if (fresh_) {
+        // AE clears its sum and counter only when the last workgroup sees the expected count: a stale count never finishes
+        d.fill(acc_, 0, 16, 0);
+        d.fill(expo_[old], 0, 4, 0);
+    }
     d.update(prm_, 0, kBlockBytes, blk.data());
     const bool dg = g.direct && direct_guides_ok();
     if (dg) d.update(gtab_, 0, sizeof(GuideTable), g.direct);
@@ -1272,6 +1276,13 @@ void Engine::cap_init() {
         cap_.min_free_bytes = cfg.min_free_bytes;
     }
 
+    // one key, polled only while the capture is armed: Pause by default (games rarely bind it), ONR_RR_CAPTURE_KEY = a
+    // Windows virtual-key code (0x78 = F9)
+    if (const char* s = std::getenv("ONR_RR_CAPTURE_KEY"); s && *s) {
+        const long v = std::strtol(s, nullptr, 0);
+        if (v > 0 && v < 256) cap_.key = int(v);
+    }
+
     try {
         const uint32_t sentinel_words[4] = {kCapDoneMagic, kCapDoneMagic, kCapDoneMagic, kCapDoneMagic};
         cap_.done_buf = dev_->create(sizeof(sentinel_words));
@@ -1282,9 +1293,9 @@ void Engine::cap_init() {
     }
 
     char msg[512];
-    std::snprintf(msg, sizeof msg, "[openrr capture] armed dir=%s frames=%u start=%lld ref=%d min_free_gb=%.1f\n",
+    std::snprintf(msg, sizeof msg, "[openrr capture] armed dir=%s frames=%u start=%lld ref=%d min_free_gb=%.1f key=0x%02x\n",
                   cap_.dir.c_str(), cap_.clip_frames, static_cast<long long>(cap_.start_frame), cap_.ref_mode,
-                  double(cap_.min_free_bytes) / double(1024ull * 1024ull * 1024ull));
+                  double(cap_.min_free_bytes) / double(1024ull * 1024ull * 1024ull), cap_.key);
     cap_debug_log(msg);
 }
 
@@ -1501,9 +1512,7 @@ void Engine::cap_begin_frame(const EngineFrame& f, bool reset, bool pair_e8, boo
             }
         } else {
 #ifdef _WIN32
-            const bool combo_down = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) &&
-                                    ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) &&
-                                    ((GetAsyncKeyState(VK_F9) & 0x8000) != 0);
+            const bool combo_down = (GetAsyncKeyState(cap_.key) & 0x8000) != 0;
             start_now = combo_down && !cap_.hotkey_prev;
             cap_.hotkey_prev = combo_down;
 #endif

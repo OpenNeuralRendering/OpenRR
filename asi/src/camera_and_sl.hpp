@@ -107,6 +107,8 @@ public:
         if (!mod) return;
         std::lock_guard<std::mutex> lock(mu_);
         if (hookedMod_ == mod) return;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                                reinterpret_cast<LPCWSTR>(mod), &mod)) return;
         void* target = reinterpret_cast<void*>(GetProcAddress(mod, "slSetConstants"));
         if (!target) return;
 

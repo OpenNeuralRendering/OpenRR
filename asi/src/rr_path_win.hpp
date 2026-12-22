@@ -78,6 +78,24 @@ template <class F> inline void list(const std::string& pattern, F f) {
     FindClose(h);
 }
 
+inline void strip_ini_comment(std::string& line) {
+    const auto first = line.find_first_not_of(" \t\r\n");
+    const auto eq = line.find('=');
+    const auto value = eq == std::string::npos ? eq : line.find_first_not_of(" \t", eq + 1);
+    char quote = 0;
+    for (size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (quote) {
+            if (c == quote) quote = 0;
+        } else if (i == value && (c == '"' || c == '\'')) {
+            quote = c;
+        } else if ((c == ';' || c == '#') && (i == first || (i && (line[i - 1] == ' ' || line[i - 1] == '\t')))) {
+            line.resize(i);
+            break;
+        }
+    }
+}
+
 // GetPrivateProfileStringA's shape for our ini files in UTF-8 (GetPrivateProfileString reads a file without a BOM in
 // the ANSI code page), a UTF-16 one (saved as "Unicode" by Notepad) read too: the key's value from the first matching
 // section, names compared without case, the value trimmed and one pair of quotes around it taken off; `def` when there
@@ -101,7 +119,9 @@ inline DWORD profile(const char* section, const char* key, const char* def, char
     bool in = false;
     for (size_t at = 0; at < text.size();) {
         const size_t eol = text.find('\n', at);
-        std::string line = trim(text.substr(at, eol == std::string::npos ? std::string::npos : eol - at));
+        std::string line = text.substr(at, eol == std::string::npos ? std::string::npos : eol - at);
+        strip_ini_comment(line);
+        line = trim(line);
         at = eol == std::string::npos ? text.size() : eol + 1;
         if (line.empty()) continue;
         if (line.front() == '[') {

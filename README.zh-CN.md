@@ -9,17 +9,18 @@ OpenRR 在 AMD Radeon RX 9000 系列显卡（RDNA4）上运行 NVIDIA DLSS Ray R
 [OpenNR 的 OptiScaler 分支](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler) 中：游戏请求 DLSS Ray
 Reconstruction 时，由 OptiScaler 把画面交给 OpenRR。RX 7000 系列显卡和 RDNA3 / RDNA 3.5 核显为实验性支持。
 
-**状态：** 已发布 0.2.0 版。
+**状态：** 0.2.1，2026-12-21 发布。通过 Proton 运行的 Linux 为实验性支持。
 
 Copyright (c) 2026 Matheus Ferreira de Souza。许可证：GPL-3.0-or-later；0.1.7 及更早版本为 MIT（见[许可证](#许可证)）。
 
-Discord：<https://discord.gg/wYhvS3JSHM> · Ko-fi：<https://ko-fi.com/T6T213OVFE>
+Discord：<https://discord.gg/2Tvt9KNWTt> · Ko-fi：<https://ko-fi.com/T6T213OVFE>
 
 ## 运行要求
 
 - **显卡**：RX 9000 系列（RDNA4）。RX 7000 系列和 RDNA3 / RDNA 3.5 核显（Radeon 780M、890M、8060S）为实验性支持，
   使用为 RDNA3 编译的 kernel。暂不支持其他显卡。
-- **驱动**：较新的 AMD Adrenalin 驱动。目前尚未规定最低版本。
+- **驱动**：较新的 AMD Adrenalin 驱动。目前尚未规定最低版本。在 Linux 上使用 Mesa 的 RADV：见
+  [OpenNR on Linux](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler/blob/dlss-neural-rendering/docs/LINUX.md)（英文）。
 - **游戏**：使用 DLSS Ray Reconstruction 的 D3D12 或 Vulkan 游戏。
 - **NVIDIA 文件**：`nvngx_dlssd.dll` 310.7.128、310.9.0、310.9.1 或 310.9.16。游戏启动时，OpenRR 从这个文件构建权重。
   如果游戏自带其他版本，光线重建会保持使用 FSR-RR。本项目不分发任何 NVIDIA 文件。
@@ -42,6 +43,9 @@ DLL，也会一并添加。在 RX 7000 和 RDNA3 / RDNA 3.5 核显上它是实�
 **FP8（实验性）**，默认关闭：菜单中模式下方的复选框，或 `[OpenNR-RR]` 中的 `Fp8`。在 RX 9000 上以 FP8 运行 New 和
 Fast 网络的一部分（GPU 耗时约减少 1-2%），切换即时生效；第一次开启时会在后台编译其 kernel。非常亮的高光点（火花、小光源）
 可能看起来略有不同。Legacy 忽略此选项，RX 7000 显卡不支持。
+
+**SSS guide values**（菜单，或 `[OpenNR-RR]` 中的 `ClampSssGuide`），默认关闭："Clamp negatives" 可以让《生化危机：安魂曲》
+中玻璃上的噪点在近处不那么明显。这只是变通办法：游戏是有意提供这些数值的。
 
 ## 官方 OptiScaler 插件（`openrr-amd.asi`）
 
@@ -120,6 +124,9 @@ cmake -S gpu -B build-asi -G "Visual Studio 18 2026" -A x64 -DONR_ASI=ON
 cmake --build build-asi --config Release --target asi_stage
 ```
 
+Linux（RADV，RX 9000）使用同一组 kernel，另用 `-DONR_RADV=ON` 构建一次，其 `stage\opennr-rr\shaders\` 作为 `shaders-radv`
+发布：不需要记录，由 RADV 编译 SPIR-V。没有该文件夹时，Linux 使用 `shaders`。
+
 | 路径 | 内容 |
 |---|---|
 | `gpu\` | kernel（GLSL 计算着色器）、引擎、权重加载器和测试工具 |
@@ -131,12 +138,14 @@ cmake --build build-asi --config Release --target asi_stage
 - 只接受 `nvngx_dlssd.dll` 310.7.128、310.9.0、310.9.1 或 310.9.16；其他版本时游戏保持使用 FSR-RR。
 - 在 OpenRR 画面上运行 NR 暂不支持 Vulkan 游戏。
 - FP8 仅支持 RX 9000。
+- Linux：只测试过 RX 9070 XT。
+- 镜头移动时玻璃和反射上的噪点（《生化危机：安魂曲》）来自预设 F 本身：NVIDIA 显卡使用该预设时也会出现。
 - 不支持《毁灭战士：黑暗时代》（DOOM: The Dark Ages）：它的菜单在 AMD 显卡上隐藏了 DLSS。
 
 ## 相关项目
 
-- OpenSR：在 AMD 上运行 DLSS Super Resolution（超分辨率）（尚未公开）。
-- OpenFG：在 AMD 上运行 DLSS Frame Generation（帧生成）（尚未公开）。
+- [OpenSR](https://github.com/OpenNeuralRendering/OpenSR)：在 AMD 上运行 DLSS Super Resolution（超分辨率）。
+- [OpenFG](https://github.com/OpenNeuralRendering/OpenFG)：在 AMD 上运行 DLSS Frame Generation（帧生成）。
 - [OpenNR 的 OptiScaler 分支](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler) 和
   [OpenNR 安装器](https://github.com/zmodelerlover/OpenNR-Installer/releases)。
 
@@ -144,7 +153,7 @@ cmake --build build-asi --config Release --target asi_stage
 
 - TheAutomatic：OptiScaler 插件、按 command list 管理的生命周期和 ACO kernel 组（来自他的 OpenRR-ASI 分支），内存、启动和
   DRS 预分配方面的工作（pull request #1），以及用于将 OpenRR 与 NVIDIA 运行时对比的
-  RR_Contrast 参考输入。
+  RR_Contrast 参考输入。0.2.1 还包含来自他的 [OtterRR](https://github.com/TheAutomatic/OtterRR) 的修复。
 - mochizuki0323（[DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD)）：运行在 OpenRR 画面上的 DLSS 5 NR。
 
 ## 许可证

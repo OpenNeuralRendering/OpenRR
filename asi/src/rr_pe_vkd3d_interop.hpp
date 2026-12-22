@@ -212,13 +212,15 @@ inline bool probe_and_open(ID3D12Device* dev, InteropSession& out, std::string& 
     }
 
     ID3D12DXVKInteropDevice1* interop1 = nullptr;
-    if (FAILED(interop->QueryInterface(__uuidof(ID3D12DXVKInteropDevice1), reinterpret_cast<void**>(&interop1)))) {
-        interop1 = nullptr;
+    if (FAILED(interop->QueryInterface(__uuidof(ID3D12DXVKInteropDevice1), reinterpret_cast<void**>(&interop1))) || !interop1) {
+        interop->Release();
+        why = "vkd3d-proton lacks ID3D12DXVKInteropDevice1 command-buffer interop";
+        return false;
     }
 
     uint32_t api_ver = has_prepared ? prepared.api_version : VK_API_VERSION_1_3;
     uint32_t qfam = has_prepared ? prepared.queue_family : 0;
-    uint32_t qidx = has_prepared ? prepared.queue_index : 0;
+    uint32_t qidx = has_prepared ? prepared.queue_index : UINT32_MAX;
     VkQueue vk_q = VK_NULL_HANDLE;
     ID3D12CommandQueue* own_q = nullptr;
 
@@ -228,7 +230,7 @@ inline bool probe_and_open(ID3D12Device* dev, InteropSession& out, std::string& 
         if (FAILED(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&own_q))) || !own_q ||
             FAILED(interop->GetVulkanQueueInfo(own_q, &vk_q, &qfam)) || !vk_q) {
             if (own_q) own_q->Release();
-            if (interop1) interop1->Release();
+            interop1->Release();
             interop->Release();
             why = "vkd3d-proton GetVulkanQueueInfo failed";
             return false;
@@ -237,7 +239,7 @@ inline bool probe_and_open(ID3D12Device* dev, InteropSession& out, std::string& 
         vkGetPhysicalDeviceQueueFamilyProperties(phys, &nf, nullptr);
         std::vector<VkQueueFamilyProperties> qfp(nf);
         vkGetPhysicalDeviceQueueFamilyProperties(phys, &nf, qfp.data());
-        const uint32_t qc = qfam < qfp.size() ? qfp[qfam].queueCount : 1u;
+        const uint32_t qc = qfam < nf ? qfp[qfam].queueCount : 0u;
         for (uint32_t i = 0; i < qc; ++i) {
             VkQueue cand = VK_NULL_HANDLE;
             vkGetDeviceQueue(vk_dev, qfam, i, &cand);
@@ -245,6 +247,13 @@ inline bool probe_and_open(ID3D12Device* dev, InteropSession& out, std::string& 
                 qidx = i;
                 break;
             }
+        }
+        if (qidx == UINT32_MAX) {
+            own_q->Release();
+            interop1->Release();
+            interop->Release();
+            why = "vkd3d-proton queue has no matching Vulkan family/index";
+            return false;
         }
     }
 
@@ -391,20 +400,17 @@ struct ScopedCmdInterop {
     InteropSession& s;
     ID3D12GraphicsCommandList* list = nullptr;
     VkCommandBuffer vk_cmd = VK_NULL_HANDLE;
-    bool ended_by_interop1 = false;
+    bool begun = false;
 
     ScopedCmdInterop(InteropSession& sess, ID3D12GraphicsCommandList* cl) : s(sess), list(cl) {
-        if (!cl) return;
-        if (s.interop1 && SUCCEEDED(s.interop1->BeginVkCommandBufferInterop(cl, &vk_cmd)) && vk_cmd) {
-            ended_by_interop1 = true;
-            return;
-        }
-        vk_cmd = peek_vk_cmd(cl);
+        if (!cl || !s.interop1) return;
+        begun = SUCCEEDED(s.interop1->BeginVkCommandBufferInterop(cl, &vk_cmd));
+        if (!begun) vk_cmd = VK_NULL_HANDLE;
     }
     ScopedCmdInterop(const ScopedCmdInterop&) = delete;
     ScopedCmdInterop& operator=(const ScopedCmdInterop&) = delete;
     ~ScopedCmdInterop() {
-        if (ended_by_interop1 && s.interop1 && list) {
+        if (begun) {
             s.interop1->EndVkCommandBufferInterop(list);
         }
     }

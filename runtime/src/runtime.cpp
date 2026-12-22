@@ -412,6 +412,7 @@ struct Job {
     UINT image_pitch = 0;
     bool image_half = false;   // rgba16f export (the host asked for it)
     bool d3d = false;          // ABI 4: Record stopped at the image, RecordPost runs the rest
+    std::unique_ptr<OnrRrVkImage[]> vk;   // vkd3d-proton hop: the frame's textures as Vulkan images, for RecordPost
 };
 
 // a readback copy of the disocclusion mask or the SSS guide, summed up in the log some frames later
@@ -466,7 +467,15 @@ struct Vkd3d {
     ID3D12DXVKInteropDevice1* vi = nullptr;
     ID3D12CommandQueue* q = nullptr;
     bool d24s8 = false;   // the GPU has D24_UNORM_S8_UINT (vkd3d-proton makes D24S8 resources D32S8 without it)
+    // the denoised image of a hop: a D3D12 buffer of vkd3d-proton's the host reads, written by address; the ones it
+    // replaced, kept until the end (lists in flight may still use them)
+    ID3D12Resource* image = nullptr;
+    UINT64 image_bytes = 0;
+    VkDeviceAddress image_addr = 0;
+    std::vector<ID3D12Resource*> old;
     ~Vkd3d() {
+        for (auto* r : old) r->Release();
+        if (image) image->Release();
         if (q) q->Release();
         if (vi) vi->Release();
     }
@@ -594,9 +603,12 @@ struct Ctx {
     uint32_t last_direct_in_mask = 0;
     std::string last_fallback_in;
     std::string last_fallback_out;
+    std::string logged_direct;
     static constexpr uint32_t kHostSlots = 64;
     VkQueryPool hqp[kHostSlots] = {};
     uint32_t hq[kHostSlots] = {}, hqnet[kHostSlots][2] = {};
+    bool hqhop[kHostSlots] = {};      // vkd3d-proton: the slot holds a hop's first half, its RecordPost the rest
+    float hhop_ms = 0;                // that first half's time, added to the RecordPost's
     uint64_t hrecords = 0;
     Buffer vhq_seq;
     uint64_t* vhq_seq_map = nullptr;
@@ -660,13 +672,12 @@ void load_wide(Ctx* c, Kernels& k, Gpu& d, const char* backend) {
 }
 
 // the small levels without barriers between them (Engine::flow_kernel_names), only with ONR_RR_FLOW=1; without them
-// each keeps its barrier
+// each keeps its barrier (the package has no _fl kernels: they come from a build folder)
 void load_flow(Ctx* c, Kernels& k, Gpu& d, const char* backend) {
     if (!flow_env_enabled()) return;
     try {
         load_named(c, k, d, backend, "flow", Engine::flow_kernel_names());
     } catch (const std::exception& e) {
-        if (c->aco) throw;
         g_log("small levels with barriers (flow kernels not loaded): %s", e.what());
     }
 }
@@ -697,6 +708,9 @@ void load_vk_net_all(Ctx* c, Kernels& k, const std::vector<std::string>& names) 
 }
 
 void resolve_compiler(Ctx* c, bool vulkan_backend);
+
+// RADV with the ACO set (shaders-radv): the set as on Windows, compiled from its SPIR-V by the driver's own ACO
+bool radv_aco_set(const Ctx* c) { return !c->use_d3d && c->dev.info().is_radv && c->aco_set; }
 
 const char* active_compiler_label(const Ctx* c) {
     return (c->aco || (!c->use_d3d && c->dev.info().is_radv)) ? "ACO" : "LLPC";
@@ -756,10 +770,18 @@ void build_network(Ctx* c) {
         if (!c->use_d3d) {
             try {
                 load_vk_net_all(c, k, names);
-            } catch (...) {
-                std::lock_guard l(c->m);
-                k.unload(c->dev);
-                throw;
+            } catch (const std::exception& e) {
+                {
+                    std::lock_guard l(c->m);
+                    k.unload(c->dev);
+                    if (!radv_aco_set(c)) throw;
+                    c->aco_set = false;
+                    c->compiler_why = e.what();
+                }
+                g_log("the ACO set did not load, the default kernels from now on: %s", e.what());
+                c->shader_dir = c->data_dir + L"\\shaders";
+                c->dev.set_radv_aco_set(false);
+                load_vk_net_all(c, k, names);
             }
             g_log("network kernels ready (%zu pipelines: %u from .nrb cache, %u built, compiler=%s) in %.1f s",
                   names.size(), c->dev.aco_cache_hits(), c->dev.aco_cache_misses(), active_compiler_label(c),
@@ -767,7 +789,7 @@ void build_network(Ctx* c) {
         }
         // Legacy keeps 0.1.7's kernels beside the ACO set: the same image, and the ACO set's Legacy costs ~7% more GPU
         // time on RX 9000. Without them (a kernel failed) Legacy runs the ACO set's.
-        if (c->aco) {
+        if (c->aco || radv_aco_set(c)) {
             Gpu& d = c->use_d3d ? static_cast<Gpu&>(*c->dx) : static_cast<Gpu&>(c->dev);
             const std::wstring aco_dir = c->shader_dir;
             c->shader_dir = c->data_dir + L"\\shaders";
@@ -779,11 +801,11 @@ void build_network(Ctx* c) {
                 std::sort(a.begin(), a.end()), std::sort(b.begin(), b.end());
                 if (a != b) throw std::runtime_error("not the same kernels as the ACO set");
                 c->legacy_llpc = true;
-                g_log("Legacy kernels ready (%zu pipelines, compiler=LLPC) in %.1f s", b.size(),
+                g_log("Legacy kernels ready (%zu pipelines, %s) in %.1f s", b.size(), c->aco ? "compiler=LLPC" : "the default set",
                       std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count());
             } catch (const std::exception& e) {
                 { std::lock_guard l(c->m); c->net_legacy.unload(d); }
-                g_log("Legacy runs the ACO set (its LLPC kernels did not load: %s)", e.what());
+                g_log("Legacy runs the ACO set (the default set did not load: %s)", e.what());
             }
             d.set_llpc_loads(false);
             c->shader_dir = aco_dir;
@@ -873,7 +895,7 @@ void build_lite(Ctx* c) {
         if (c->use_d3d || (c->vk_host && c->direct_ok) || c->net.has("d3d_downsample") || c->net.has("d3d_enc0_attr_f")) {
             for (const auto& s : declared_direct_lt_stems()) req.push_back(s);
         }
-        if (flow_env_enabled() || c->net.has("enc_stage_96_128_128_fl")) {
+        if (c->net.has("enc_stage_96_128_128_fl")) {
             for (const auto& s : Engine::flow_kernel_names()) req.push_back(s);
         }
         return req;
@@ -953,7 +975,7 @@ void build_lite(Ctx* c) {
               (c->use_d3d ? c->dx->cache_misses() : c->dev.aco_cache_misses()) - m0,
               active_compiler_label(c),
               std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-        if (!c->aco && c->f8_host_req && !c->f8_started.exchange(true)) build_f8(c);   // asked with the mode: right after it
+        if (!c->aco_set && c->f8_host_req && !c->f8_started.exchange(true)) build_f8(c);   // asked with the mode: right after it
     } catch (const std::exception& e) {
         {
             std::lock_guard l(c->m);
@@ -1206,7 +1228,8 @@ void record_frame(Ctx* c, Rec& r, Job& j, bool network, bool split = false) {
     // the layer read by d3d_downsample_tl from the game's texture (the output written in place, no hop): not ingested
     const bool tl_view = network && !split && direct && !c->vk_host && j.in[G_TL].present && j.in[G_TL].direct && r.out_fmt && c->engine.output_image_ok();
     // the SSS guide and the mask (clamped or not; without its diagnostic invert or scale) read by d3d_enc0_attr from the game's views
-    const bool sss_view = direct && !c->vk_host && j.in[G_SSS].present && j.in[G_SSS].direct;
+    const bool sss_pos = j.in[G_SSS].present && (f.flags & ONR_RR_FRAME_SSS_POSITIVE);
+    const bool sss_view = direct && !c->vk_host && j.in[G_SSS].present && j.in[G_SSS].direct && !sss_pos;
     const bool dm_view = direct && !c->vk_host && j.in[G_DM].present && j.in[G_DM].direct &&
                          !(f.flags & ONR_RR_FRAME_DM_INVERT) && !(f.disocclusion_mask_scale > 0.0f && f.disocclusion_mask_scale != 1.0f);
     if (network) {
@@ -1223,13 +1246,14 @@ void record_frame(Ctx* c, Rec& r, Job& j, bool network, bool split = false) {
         int k = 0;
         for (int o = 0; o < int(std::size(opt)); ++o) {
             const Copy& cp = j.in[opt[o]];
-            if (!cp.present || (opt[o] == G_TL && tl_view) || (opt[o] == G_SSS && sss_view) || (opt[o] == G_DM && dm_view)) continue;
+            if (!cp.present || (opt[o] == G_TL && tl_view) || (opt[o] == G_SSS && (sss_view || sss_pos)) || (opt[o] == G_DM && dm_view)) continue;
             Buffer& gb = c->guides[opt[o]];
             if (!gb.addr) gb = d.create(size_t(c->guide_size.x) * c->guide_size.y * bpp[o] + 64);   // fully written below
             tp.dst[k] = gb.addr;
             tp.g[k][0] = cp.direct ? uint32_t(opt[o]) : uint32_t(cp.offset), tp.g[k][1] = cp.pitch;
             const bool invert = opt[o] == G_DM && (f.flags & ONR_RR_FRAME_DM_INVERT);
-            const bool clamp01 = opt[o] == G_DM && (f.flags & ONR_RR_FRAME_DM_CLAMP);
+            const bool clamp01 = (opt[o] == G_DM && (f.flags & ONR_RR_FRAME_DM_CLAMP)) ||
+                                 (opt[o] == G_SSS && (f.flags & ONR_RR_FRAME_SSS_CLAMP));
             const bool scale = opt[o] == G_DM && dm_scale != 1.0f;
             tp.g[k][2] = uint32_t(cp.tf) | kind[o] << 8 | (cp.direct ? 8u << 16 : 0u) | (invert ? 16u << 16 : 0u) |
                          (clamp01 ? 32u << 16 : 0u) | (scale ? 64u << 16 : 0u);
@@ -1241,6 +1265,22 @@ void record_frame(Ctx* c, Rec& r, Job& j, bool network, bool split = false) {
             }
         }
         if (k) d.dispatch(r.k[r.ingest], &tp, sizeof tp, div_up(render.x, 16), div_up(render.y, 16));
+        // diagnostic SSS_POSITIVE: max(x, 0) from the ingest's own steps, x * 2^-16 clamped to 0..1, then * 2^16 in place
+        // (exact: the guide's values stay below 2^16 and powers of two scale without rounding)
+        if (sss_pos) {
+            const Copy& cp = j.in[G_SSS];
+            Buffer& gb = c->guides[G_SSS];
+            if (!gb.addr) gb = d.create(size_t(c->guide_size.x) * c->guide_size.y * 4 + 64);
+            IngestPC sp{{}, 1.0f, r.input, {gb.addr}, {}, render, {1.0f / 65536.0f}};
+            sp.g[0][0] = cp.direct ? uint32_t(G_SSS) : uint32_t(cp.offset), sp.g[0][1] = cp.pitch;
+            sp.g[0][2] = uint32_t(cp.tf) | 4u << 8 | (cp.direct ? 8u << 16 : 0u) | (32u | 64u) << 16;
+            sp.g[0][3] = cp.x | cp.y << 16;
+            d.dispatch(r.k[r.ingest], &sp, sizeof sp, div_up(render.x, 16), div_up(render.y, 16));
+            d.barrier();
+            sp.src = gb.addr, sp.proj[0] = 65536.0f;
+            sp.g[0][0] = 0, sp.g[0][1] = uint32_t(render.x) * 4, sp.g[0][2] = TF_R32F | 4u << 8 | 64u << 16, sp.g[0][3] = 0;
+            d.dispatch(r.k[r.ingest], &sp, sizeof sp, div_up(render.x, 16), div_up(render.y, 16));
+        }
         // the layer's motion vectors: NGX reads them at the output pixel, so they come in up to the output size
         if (const Copy& cp = j.in[G_TLMV]; cp.present && j.in[G_TL].present) {
             const I2 ext = tlmv_extent(c, j);
@@ -1265,7 +1305,7 @@ void record_frame(Ctx* c, Rec& r, Job& j, bool network, bool split = false) {
         EngineFrame ef = engine_frame(c, j);
         if (tl_view) ef.transparency = 0, ef.transparency_view = G_TL + 1, ef.transparency_origin = j.in[G_TL].x | j.in[G_TL].y << 16;
         auto view = [&](int s) { return 1ull << 63 | uint64_t(j.in[s].x | j.in[s].y << 16) << 8 | uint64_t(s); };
-        if (sss_view) ef.sss = view(G_SSS);
+        if (sss_view) ef.sss = view(G_SSS) | uint64_t((f.flags & ONR_RR_FRAME_SSS_CLAMP) != 0) << 40;
         if (dm_view) ef.disocclusion = view(G_DM) | uint64_t((f.flags & ONR_RR_FRAME_DM_CLAMP) != 0) << 40;
         Guides g{c->guides[G_COLOR].addr, c->guides[G_ALBEDO].addr, c->guides[G_SPEC].addr, c->guides[G_NORMALS].addr,
                  c->guides[G_ROUGH].addr, c->guides[G_DEPTH].addr, c->guides[G_MV].addr, c->guides[G_HIT].addr, direct ? &gt : nullptr};
@@ -1521,7 +1561,7 @@ bool prepare_network(Ctx* c, Gpu& d, I2 render, F&& idle) {
     const bool network = c->engine_ready && c->state == ONR_RR_STATE_READY && c->engine.kernels() != nullptr && !tiny;
     if (network && c->lite_want && !c->lite_started.exchange(true)) c->lite_builder = std::thread(build_lite, c);
     // after the mode's build, never beside it
-    if (network && !c->aco && c->lite_built && c->f8_host_req && !c->f8_started.exchange(true)) c->f8_builder = std::thread(build_f8, c);
+    if (network && !c->aco_set && c->lite_built && c->f8_host_req && !c->f8_started.exchange(true)) c->f8_builder = std::thread(build_f8, c);
     if (network && c->lx_want && c->lx_failed) {
         c->engine.set_lite(nullptr);
         c->engine.set_lite_on(false);
@@ -1535,9 +1575,9 @@ bool prepare_network(Ctx* c, Gpu& d, I2 render, F&& idle) {
     if (network && c->lite_built) {
         const bool lx = c->lx_want && c->lx_built && !c->net_lx.names().empty();
         const bool use_lite = c->lite_want && (!c->lx_want || lx);
-        const bool f8 = !c->aco && c->f8_host_req && c->f8_built;
+        const bool f8 = !c->aco_set && c->f8_host_req && c->f8_built;
         c->engine.set_lite(lx ? (f8 ? &c->net_lx8 : &c->net_lx) : (use_lite ? (f8 ? &c->net_l8 : &c->net_lite) : nullptr));
-        if (!c->aco && c->lite_want && c->f8_logged != int(f8)) {
+        if (!c->aco_set && c->lite_want && c->f8_logged != int(f8)) {
             c->f8_logged = f8;
             g_log("fp8 %s at frame %llu", f8 ? "on" : "off", (unsigned long long)c->frames);
         }
@@ -1700,7 +1740,13 @@ void teardown_ctx_resources(Ctx* c) {
     }
 }
 
-void free_ctx(Ctx* c) {
+// false: left as it is on a removed device, whose releases wait for the GPU reset (TdrDelay) on the game's thread and
+// free work that never finished. ponytail: the context leaks; a game that recreates its device keeps those MB.
+bool free_ctx(Ctx* c) {
+    if (c->d3d && FAILED(c->d3d->GetDeviceRemovedReason())) {
+        g_log("context %p left as it is: the D3D12 device was removed", static_cast<void*>(c));
+        return false;
+    }
     teardown_ctx_resources(c);
     c->dx.reset();
     VkDevice v = c->dev.vk();
@@ -1724,6 +1770,7 @@ void free_ctx(Ctx* c) {
         }
     if (c->d3d) c->d3d->Release();
     delete c;
+    return true;
 }
 
 bool ctx_retired(Ctx* c) {
@@ -1789,8 +1836,7 @@ void sweep_retired(VkDevice destroyed_vk = VK_NULL_HANDLE) {
     }
     for (Ctx* c : go) {
         const auto t0 = std::chrono::steady_clock::now();
-        free_ctx(c);
-        g_log("retired context %p freed in %.1f ms", static_cast<void*>(c), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        if (free_ctx(c)) g_log("retired context %p freed in %.1f ms", static_cast<void*>(c), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     }
 }
 
@@ -1847,11 +1893,28 @@ void resolve_compiler(Ctx* c, bool vulkan_backend) {
     const auto& info = c->dev.info();
     if (vulkan_backend && info.is_radv) {
         // Linux Wine/Proton + Mesa RADV compiles SPIR-V directly through native ACO (with SPIR-V
-        // NoContraction precision hardening in vk.cpp) rather than Windows PAL .nrp records.
+        // NoContraction precision hardening in vk.cpp) rather than Windows PAL .nrp records. RX 9000: the ACO set's
+        // kernels there too (shaders-radv, gpu/shaders-aco built with ONR_RADV); ONR_RR_COMPILER=llpc keeps the default set.
+        const std::wstring radv_dir = c->data_dir + L"\\shaders-radv";
+        std::error_code ec;
+        std::string why;
+        if (c->compiler_choice == ONR_RR_COMPILER_LLPC) why = "the default set asked for";
+        else if (!info.fp8_coopmat) why = "RX 9000 only";
+        else if (!std::filesystem::exists(radv_dir + L"\\enc0_stage_32_64_k32_f_lt.spv", ec)) why = "no shaders-radv folder";
+        if (why.empty()) c->shader_dir = radv_dir;
+        c->aco_set = why.empty();
+        // RX 7000: the same kernels as shaders-gfx11 in the forms ACO compiles well (gpu: ONR_GFX11_RADV)
+        const std::wstring g11 = c->data_dir + L"\\shaders-gfx11-radv";
+        if (c->compiler_choice != ONR_RR_COMPILER_LLPC && !info.fp8_coopmat && c->shader_dir.ends_with(L"-gfx11") &&
+            std::filesystem::exists(g11 + L"\\dec_head_32_64_f_lt.spv", ec))
+            c->shader_dir = g11, why = "shaders-gfx11-radv";
+        c->compiler_why = why;
+        c->dev.set_radv_aco_set(c->aco_set);
         c->aco = false;
         c->aco_strict = false;
         c->dev.set_compiler(false, false, utf8(c->cache_dir), utf8(c->shader_dir));
-        g_log("compiler resolved: RADV native ACO (%s, %s)", info.name.c_str(), info.driver_info.c_str());
+        g_log("compiler resolved: RADV native ACO (%s, %s), %s%s", info.name.c_str(), info.driver_info.c_str(),
+              c->aco_set ? "the ACO set, shaders-radv" : "the default set: ", why.c_str());
         return;
     }
     const char* aco_target = onr::arch::aco_target_for_mach(info.elf_mach);
@@ -2434,9 +2497,11 @@ int32_t check_output_rect(const Ctx& c, const OnrRrTexture& output, uint64_t wid
                     " exceeds output texture " + std::to_string(width) + "x" + std::to_string(height));
 }
 
-// colour, depth and motion vectors left out would give black or garbage frames: the frame is refused instead
+// colour, depth and motion vectors left out would give black or garbage frames, the albedos and normals read as zeros a
+// badly degraded one: the frame is refused instead
 const char* required_guide(int i) {
-    return i == G_COLOR ? "colour" : i == G_DEPTH ? "depth" : i == G_MV ? "motion vectors" : nullptr;
+    return i == G_COLOR ? "colour" : i == G_DEPTH ? "depth" : i == G_MV ? "motion vectors" : i == G_ALBEDO ? "diffuse albedo"
+         : i == G_SPEC ? "specular albedo" : i == G_NORMALS ? "normals" : nullptr;
 }
 
 int32_t refuse_guide(const char* name, const char* kind, uint32_t format) {
@@ -2540,14 +2605,16 @@ int32_t plan_job(Ctx* c, const OnrRrFrame* f, std::unique_ptr<Job>& j, D3D12_PLA
     const bool dm_invert = j->in[G_DM].present && (g->flags & ONR_RR_FRAME_DM_INVERT);
     const bool dm_clamp = j->in[G_DM].present && (g->flags & ONR_RR_FRAME_DM_CLAMP);
     const float dm_scale = j->in[G_DM].present && g->disocclusion_mask_scale > 0.0f ? g->disocclusion_mask_scale : 1.0f;
-    if (const int opt = int(j->in[G_DM].present) | int(j->in[G_SSS].present) << 1 | int(dm_invert) << 2 | int(dm_clamp) << 3;
+    const int sss_mode = !j->in[G_SSS].present ? 0 : (g->flags & ONR_RR_FRAME_SSS_POSITIVE) ? 2 : (g->flags & ONR_RR_FRAME_SSS_CLAMP) ? 1 : 0;
+    if (const int opt = int(j->in[G_DM].present) | int(j->in[G_SSS].present) << 1 | int(dm_invert) << 2 | int(dm_clamp) << 3 | sss_mode << 4;
         opt != c->logged_opt || dm_scale != c->logged_dm_scale) {
         c->logged_opt = opt, c->logged_dm_scale = dm_scale;
         char sc[48] = "";
         if (dm_scale != 1.0f) snprintf(sc, sizeof sc, ", scaled by %g", dm_scale);
         g_log("frame %llu: disocclusion mask %s%s%s, SSS guide %s (both go into the first encoder)", (unsigned long long)j->seq,
               opt & 4 ? "given, read as 1 - mask (diagnostic)" : opt & 1 ? "given" : "absent", sc,
-              opt & 8 ? ", clamped to 0..1" : "", opt & 2 ? "given" : "absent");
+              opt & 8 ? ", clamped to 0..1" : "", !(opt & 2) ? "absent" : sss_mode == 2 ? "given, read as max(x, 0) (diagnostic)" :
+              sss_mode == 1 ? "given, clamped to 0..1 (diagnostic)" : "given");
     }
     if (const int more = int(j->in[G_RESP].present) | int(j->in[G_CBT].present) << 1 | int(j->in[G_DOF].present) << 2 |
                          int(j->in[G_SMV].present) << 3 | int(j->in[G_TLO].present) << 4 | int(j->in[G_TLMV].present) << 5 |
@@ -3765,11 +3832,13 @@ VkFormat vkd3d_format(DXGI_FORMAT f, D3D12_RESOURCE_FLAGS flags, bool d24s8) {
     }
 }
 
-int32_t RecordVk(void* ctx, const OnrRrFrame* f, void* cmd);
+int32_t record_vk(Ctx* c, const OnrRrFrame* f, VkCommandBuffer cb, uint32_t edit, OnrRrDenoisedImage* image, void** job,
+                  std::unique_ptr<OnrRrVkImage[]>* vk);
 
 // vkd3d-proton: a D3D12 frame as a Vulkan one (vkd3d-proton's images, their layouts for the given states), recorded by
-// RecordVk straight into the game's list between two full barriers. No hop: *job stays null (edit is the plain frame).
-int32_t record_vkd3d(Ctx* c, const OnrRrFrame* f, void* list, void** job) {
+// the Vulkan host backend straight into the game's list between two full barriers. A hop stops at the denoised image
+// (a D3D12 buffer of vkd3d-proton's, written by address); RecordPost records the rest into the second list.
+int32_t record_vkd3d(Ctx* c, const OnrRrFrame* f, void* list, uint32_t edit, OnrRrDenoisedImage* image, void** job) {
     static constexpr OnrRrTexture OnrRrFrame::* kTextures[] = {
         &OnrRrFrame::color, &OnrRrFrame::diffuse_albedo, &OnrRrFrame::specular_albedo, &OnrRrFrame::normals, &OnrRrFrame::roughness,
         &OnrRrFrame::depth, &OnrRrFrame::motion, &OnrRrFrame::specular_hit_distance, &OnrRrFrame::specular_ray_direction_hit_distance,
@@ -3782,7 +3851,7 @@ int32_t record_vkd3d(Ctx* c, const OnrRrFrame* f, void* list, void** job) {
     Vkd3d& x = *c->vkd3d;
     OnrRrFrame vf{};
     memcpy(&vf, f, std::min<size_t>(f->size, sizeof vf));
-    OnrRrVkImage img[std::size(kTextures)]{};
+    auto img = std::make_unique<OnrRrVkImage[]>(std::size(kTextures));
     for (size_t i = 0; i < std::size(kTextures); ++i) {
         OnrRrTexture& t = vf.*kTextures[i];
         if (!t.resource) continue;
@@ -3799,6 +3868,11 @@ int32_t record_vkd3d(Ctx* c, const OnrRrFrame* f, void* list, void** job) {
         uint32_t usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         if (!(d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)) usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
         if (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+        // no view of ours unless it has the image's own format (vkd3d-proton makes R32 / R16 typeless as UINT, and lets
+        // the float view) and one sample of a 2D texture: the copies then
+        if (d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.SampleDesc.Count != 1 ||
+            (fmt != made && d.Format != DXGI_FORMAT_R32_TYPELESS && d.Format != DXGI_FORMAT_R16_TYPELESS))
+            usage &= ~uint32_t(VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
         img[i] = {handle, 0, uint32_t(fmt), uint32_t(d.Width), d.Height, 0, 0, usage};
         t.resource = &img[i];
         t.state = uint32_t(layout);
@@ -3814,7 +3888,7 @@ int32_t record_vkd3d(Ctx* c, const OnrRrFrame* f, void* list, void** job) {
     mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
-    const int32_t rc = RecordVk(c, &vf, cb);
+    const int32_t rc = record_vk(c, &vf, cb, edit, image, job, &img);
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     x.vi->EndVkCommandBufferInterop(cl);
     cl->Release();
@@ -3823,12 +3897,15 @@ int32_t record_vkd3d(Ctx* c, const OnrRrFrame* f, void* list, void** job) {
 
 int32_t Record(void* ctx, const OnrRrFrame* f, void* list, uint32_t edit, OnrRrDenoisedImage* image, void** job) {
     if (ctx && static_cast<Ctx*>(ctx)->vkd3d) {
-        if (image && image->size >= sizeof(OnrRrDenoisedImage)) image->buffer = nullptr;
-        return record_vkd3d(static_cast<Ctx*>(ctx), f, list, job);
+        if (image && image->size < sizeof(OnrRrDenoisedImage)) return fail(ONR_RR_INVALID_ARGUMENT, "Record: missing arguments");
+        if (image) image->buffer = nullptr;
+        return record_vkd3d(static_cast<Ctx*>(ctx), f, list, edit, image, job);
     }
     bool host_bound;
     return record_d3d12_frame(ctx, f, list, edit, image, job, host_bound, false);
 }
+
+int32_t record_post_vkd3d(Ctx* c, Job& j, void* list, Tf tf);
 
 int32_t RecordPost(void* ctx, void* job, void* list, uint32_t format) {
     if (!ctx || !job || !list) return fail(ONR_RR_INVALID_ARGUMENT, "RecordPost: missing arguments");
@@ -3841,7 +3918,6 @@ int32_t RecordPost(void* ctx, void* job, void* list, uint32_t format) {
         return fail(ONR_RR_FAILED, c->message);
     }
     Job& j = *it->second;
-    D3dDevice& d = *c->dx;
     int32_t rc = ONR_RR_OK;
     try {
         Tf tf = format ? tf_of(DXGI_FORMAT(format)) : TF_NONE;
@@ -3850,6 +3926,12 @@ int32_t RecordPost(void* ctx, void* job, void* list, uint32_t format) {
             if (!std::exchange(said, true)) g_log("RecordPost: edit format %u is not read; the network's image is used", format);
             tf = TF_NONE;
         }
+        if (c->vkd3d) {
+            rc = record_post_vkd3d(c, j, list, tf);
+            c->jobs.erase(it);
+            return rc;
+        }
+        D3dDevice& d = *c->dx;
         const uint32_t hint = uint32_t(c->drecords++ % D3dDevice::kGameSlots);
         d3d_harvest(c);
         if (!d.bind(static_cast<ID3D12GraphicsCommandList*>(list), hint)) {
@@ -4060,6 +4142,10 @@ void vk_harvest(Ctx* c) {
         }
         if (!avail) continue;
         add_gaps(c, ts, ms);
+        if (std::exchange(c->hqhop[slot], false)) {
+            c->hhop_ms = float(double(ts.back() - ts.front()) * ms);
+            continue;
+        }
         const uint32_t a = c->hqnet[slot][0], b = c->hqnet[slot][1];
         float part[3] = {};
         const bool has_parts = b > a && b <= n;
@@ -4068,7 +4154,7 @@ void vk_harvest(Ctx* c) {
             part[1] = float(double(ts[b - 1] - ts[a]) * ms);
             part[2] = float(double(ts.back() - ts[b - 1]) * ms);
         }
-        record_gpu_sample(c, float(double(ts.back() - ts.front()) * ms), part, has_parts);
+        record_gpu_sample(c, float(double(ts.back() - ts.front()) * ms) + std::exchange(c->hhop_ms, 0.0f), part, has_parts);
     }
 }
 
@@ -4149,6 +4235,26 @@ struct VkSubresKey {
 };
 
 VkSubresKey vk_subres_of(const OnrRrVkImage& im) { return {im.image, im.mip, im.layer}; }
+
+// vkd3d-proton gives images, not views: ours for this recording (record_vkd3d left SAMPLED / STORAGE in usage only where
+// a view is valid). Made every frame, the game may destroy a texture and get its handle back for another one.
+void vkd3d_views(Ctx* c, Job& j) {
+    if (j.in[G_DOF].present || j.in[G_RESP].present) return;   // the copy path (vk_plan_direct)
+    auto make = [&](const OnrRrTexture* t, VkImageUsageFlags use) {
+        auto& im = *static_cast<OnrRrVkImage*>(const_cast<void*>(static_cast<const void*>(t->resource)));
+        const VkFormat f = VkFormat(im.format);
+        if (im.usage & use)
+            im.view = reinterpret_cast<uint64_t>(c->dev.recording_view(reinterpret_cast<VkImage>(im.image), f,
+                vk_depth(f) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, im.mip, im.layer, use));
+    };
+    const OnrRrTexture* tex[G_COUNT];
+    frame_textures(j.f, tex);
+    for (int i = 0; c->vk_direct_in_ok && i < 16; ++i)
+        if (j.in[i].present && vk_direct_format(VkFormat(j.in[i].fmt))) make(tex[i], VK_IMAGE_USAGE_SAMPLED_BIT);
+    const auto& out = *static_cast<const OnrRrVkImage*>(j.f.output.resource);
+    if (c->vk_direct_out_ok && vk_direct_output_tf(j.out_tf) && vk_format_can_write_without_format(c->dev.physical(), VkFormat(out.format)))
+        make(&j.f.output, VK_IMAGE_USAGE_STORAGE_BIT);
+}
 
 // the guides d3d_ingest (and the network) read through the game's views, at their slots of the recording's set; a
 // subresource any guide must copy is copied for all of them. Returns bitmask of directly bound input slots (0..15).
@@ -4367,11 +4473,81 @@ void vk_output_written(VkCommandBuffer cb) {
     vk_barrier(cb, mb, {});
 }
 
+// vkd3d-proton hop: the denoised image's buffer, a D3D12 one of vkd3d-proton's (the host reads it) at its Vulkan address
+void vkd3d_image(Ctx* c, UINT64 n) {
+    Vkd3d& x = *c->vkd3d;
+    if (x.image && x.image_bytes >= n) return;
+    // once for the largest render (rgba32f), so the render scale does not make another one
+    n = std::max<UINT64>(n, UINT64((uint32_t(c->max_render.x) * 16 + 255) & ~255u) * uint32_t(c->max_render.y));
+    D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC rd{D3D12_RESOURCE_DIMENSION_BUFFER, 0, n, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                           D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+    ID3D12Resource* r = nullptr;
+    if (FAILED(c->d3d->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&r))))
+        throw std::runtime_error("vkd3d-proton: the denoised image's buffer was not made");
+    UINT64 handle = 0, off = 0;
+    if (FAILED(x.vi->GetVulkanResourceInfo1(r, &handle, &off, nullptr)) || !handle) {
+        r->Release();
+        throw std::runtime_error("vkd3d-proton gave no Vulkan buffer for the denoised image");
+    }
+    VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+    da.buffer = reinterpret_cast<VkBuffer>(handle);
+    x.image_addr = vkGetBufferDeviceAddress(c->dev.vk(), &da) + off;
+    if (x.image) x.old.push_back(x.image);
+    x.image = r, x.image_bytes = n;
+}
+
 int32_t RecordVk(void* ctx, const OnrRrFrame* f, void* cmd) {
-    if (!ctx || !f || !cmd || f->size < ONR_RR_FRAME_SIZE_V1 || !f->color.resource || !f->output.resource)
+    if (!ctx || !cmd) return fail(ONR_RR_INVALID_ARGUMENT, "RecordVk: missing arguments");
+    return record_vk(static_cast<Ctx*>(ctx), f, static_cast<VkCommandBuffer>(cmd), ONR_RR_EDIT_OFF, nullptr, nullptr, nullptr);
+}
+
+// a free host recording slot (its query pool made), UINT32_MAX when all are in flight
+uint32_t vk_slot(Ctx* c, const char* who) {
+    const uint32_t hint = uint32_t(c->hrecords++ % Ctx::kHostSlots);
+    for (uint32_t i = 0; i < Ctx::kHostSlots; ++i) {
+        const uint32_t cand = (hint + i) % Ctx::kHostSlots;
+        if (!c->hqp[cand] || c->dev.pool_retired(c->hqp[cand])) {
+            if (!c->hqp[cand]) {
+                VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+                qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+                qi.queryCount = kMaxQueries;
+                if (vkCreateQueryPool(c->dev.vk(), &qi, nullptr, &c->hqp[cand]) != VK_SUCCESS) throw std::runtime_error("vkCreateQueryPool");
+            }
+            return cand;
+        }
+    }
+    static std::atomic<bool> said_vk_full{false};
+    if (!said_vk_full.exchange(true, std::memory_order_relaxed))
+        g_log("%s: all 64 Vulkan host recording slots are in flight; skipping this frame (output not written)", who);
+    return UINT32_MAX;
+}
+
+// the end of a slot's recording: the sequence the harvest reads back
+void vk_slot_seq(Ctx* c, VkCommandBuffer cb, uint32_t slot, uint64_t seq) {
+    if (!c->vhq_seq.buf) return;
+    vkCmdUpdateBuffer(cb, c->vhq_seq.buf, VkDeviceSize(slot) * sizeof(uint64_t), sizeof(uint64_t), &seq);
+    VkBufferMemoryBarrier2 bb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+    bb.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    bb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    bb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    bb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    bb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bb.buffer = c->vhq_seq.buf;
+    bb.offset = VkDeviceSize(slot) * sizeof(uint64_t);
+    bb.size = sizeof(uint64_t);
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.bufferMemoryBarrierCount = 1;
+    di.pBufferMemoryBarriers = &bb;
+    vkCmdPipelineBarrier2(cb, &di);
+}
+
+int32_t record_vk(Ctx* c, const OnrRrFrame* f, VkCommandBuffer cb, uint32_t edit, OnrRrDenoisedImage* image, void** job,
+                  std::unique_ptr<OnrRrVkImage[]>* vk) {
+    if (!f || f->size < ONR_RR_FRAME_SIZE_V1 || !f->color.resource || !f->output.resource)
         return fail(ONR_RR_INVALID_ARGUMENT, "RecordVk: missing arguments");
-    auto* c = static_cast<Ctx*>(ctx);
-    auto* cb = static_cast<VkCommandBuffer>(cmd);
+    if (job) *job = nullptr;
     if (c->vk_host) sweep_retired();
     std::lock_guard l(c->m);
     if (c->state == ONR_RR_STATE_FAILED) return fail(ONR_RR_FAILED, c->message);
@@ -4382,32 +4558,29 @@ int32_t RecordVk(void* ctx, const OnrRrFrame* f, void* cmd) {
         UINT64 in_bytes = 0, out_bytes = 0;
         if (int32_t rc = plan_job(c, f, j, nullptr, in_bytes, out_bytes)) return rc;
         I2 render{int32_t(j->f.render_width), int32_t(j->f.render_height)};
+        // as on D3D12: no hop on the frame that finds the network ready
+        const bool was_ready = c->state == ONR_RR_STATE_READY;
         // buffers replaced here outlive the recordings that use them (the device's grave), so nothing waits
         const bool network = prepare_network(c, d, render, [] {});
         // vinput and voutput are allocated on demand below only when a texture is not read/written directly.
         (void)in_bytes;
-        vk_harvest(c);
-        const uint32_t hint = uint32_t(c->hrecords++ % Ctx::kHostSlots);
-        uint32_t slot = UINT32_MAX;
-        for (uint32_t i = 0; i < Ctx::kHostSlots; ++i) {
-            const uint32_t cand = (hint + i) % Ctx::kHostSlots;
-            if (!c->hqp[cand] || d.pool_retired(c->hqp[cand])) {
-                slot = cand;
-                break;
+        const bool hop = c->vkd3d && vk && network && was_ready && image && (edit == ONR_RR_EDIT_LOOP || edit == ONR_RR_EDIT_DISPLAY);
+        if (hop) {
+            j->edit = edit;
+            j->image_half = image->format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+            j->image_pitch = (j->f.render_width * (j->image_half ? 8 : 16) + 255) & ~255u;
+            vkd3d_image(c, UINT64(j->image_pitch) * j->f.render_height);
+        }
+        if (c->vkd3d && network) {
+            if (c->engine.display_history() && !(hop && edit == ONR_RR_EDIT_DISPLAY)) c->engine.drop_display_history();
+            if ((hop ? edit : uint32_t(ONR_RR_EDIT_OFF)) != c->logged_edit) {
+                c->logged_edit = hop ? edit : uint32_t(ONR_RR_EDIT_OFF);
+                g_log("denoised image hop: %s", c->logged_edit == ONR_RR_EDIT_LOOP ? "loop" : c->logged_edit == ONR_RR_EDIT_DISPLAY ? "display" : "off");
             }
         }
-        if (slot == UINT32_MAX) {
-            static std::atomic<bool> said_vk_full{false};
-            if (!said_vk_full.exchange(true, std::memory_order_relaxed))
-                g_log("RecordVk: all 64 Vulkan host recording slots are in flight; skipping this frame (output not written)");
-            return ONR_RR_BUSY;
-        }
-        if (!c->hqp[slot]) {
-            VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-            qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
-            qi.queryCount = kMaxQueries;
-            if (vkCreateQueryPool(d.vk(), &qi, nullptr, &c->hqp[slot]) != VK_SUCCESS) throw std::runtime_error("vkCreateQueryPool");
-        }
+        vk_harvest(c);
+        const uint32_t slot = vk_slot(c, "RecordVk");
+        if (slot == UINT32_MAX) return ONR_RR_BUSY;
         const uint64_t seq = ++c->hq_seq_gen;
         if (slot < Ctx::kHostSlots) c->hq_expect[slot] = seq;
         bool bound = false;
@@ -4415,43 +4588,36 @@ int32_t RecordVk(void* ctx, const OnrRrFrame* f, void* cmd) {
             d.bind(cb, c->hqp[slot]);
             bound = true;
             if (c->vk_direct_in_ok || c->vk_direct_out_ok) d.use_views(slot);
-            Rec r{d, c->kern, c->vinput.addr, c->voutput.addr, 0, c->hqnet[slot]};
+            Rec r{d, c->kern, c->vinput.addr, c->voutput.addr, hop ? c->vkd3d->image_addr : 0, c->hqnet[slot]};
             d.stamp();
             std::string fb_in, fb_out;
+            if (c->vkd3d) vkd3d_views(c, *j);
             const uint32_t direct_in_mask = vk_plan_direct(c, *j, c->vk_direct_in_ok, fb_in);
             if (direct_in_mask != 0) r.ingest = "d3d_ingest";
-            const bool direct_out = vk_direct_output(c, *j, r, c->vk_direct_out_ok, fb_out);
+            const bool direct_out = !hop && vk_direct_output(c, *j, r, c->vk_direct_out_ok, fb_out);
             if (direct_out) r.pack = "d3d_pack";
             c->last_direct_in_mask = direct_in_mask;
             c->last_fallback_in = fb_in;
             c->last_fallback_out = fb_out;
             vk_copy_inputs(c, *j, cb);
             r.input = c->vinput.addr;
-            if (!direct_out) {
+            if (!direct_out && !hop) {
                 vk_ensure(c, c->voutput, out_bytes);
                 r.output = c->voutput.addr;
             }
-            record_frame(c, r, *j, network);
-            if (direct_out) vk_output_written(cb);
-            else vk_copy_output(c, *j, cb);
-            d.stamp();
-            if (slot < Ctx::kHostSlots && c->vhq_seq.buf) {
-                vkCmdUpdateBuffer(cb, c->vhq_seq.buf, VkDeviceSize(slot) * sizeof(uint64_t), sizeof(uint64_t), &seq);
-                VkBufferMemoryBarrier2 bb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-                bb.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-                bb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-                bb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
-                bb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
-                bb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                bb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                bb.buffer = c->vhq_seq.buf;
-                bb.offset = VkDeviceSize(slot) * sizeof(uint64_t);
-                bb.size = sizeof(uint64_t);
-                VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-                di.bufferMemoryBarrierCount = 1;
-                di.pBufferMemoryBarriers = &bb;
-                vkCmdPipelineBarrier2(cb, &di);
+            record_frame(c, r, *j, network, hop);
+            if (network && !hop) {
+                // how the game's textures are read and written, once per change
+                char head[64];
+                snprintf(head, sizeof head, "guides %s (mask 0x%x", c->last_direct_in ? "direct" : "through the ingest", direct_in_mask);
+                std::string path = head + (c->last_fallback_in.empty() ? ")" : "; " + c->last_fallback_in + ")");
+                path += direct_out ? ", output direct" : ", output copied (" + c->last_fallback_out + ")";
+                if (path != c->logged_direct) g_log("frame %llu: %s", (unsigned long long)c->frames, (c->logged_direct = path).c_str());
             }
+            if (direct_out) vk_output_written(cb);
+            else if (!hop) vk_copy_output(c, *j, cb);
+            d.stamp();
+            vk_slot_seq(c, cb, slot, seq);
         } catch (...) {
             if (slot < Ctx::kHostSlots) {
                 c->hq[slot] = 0;
@@ -4460,9 +4626,21 @@ int32_t RecordVk(void* ctx, const OnrRrFrame* f, void* cmd) {
             if (bound) d.unbind();
             throw;
         }
-        if (slot < Ctx::kHostSlots) c->hq[slot] = d.queries();
+        if (slot < Ctx::kHostSlots) c->hq[slot] = d.queries(), c->hqhop[slot] = hop;
         d.unbind();
         if (network) log_frame(c, render);
+        if (!hop) return ONR_RR_OK;
+        j->vk = std::move(*vk);
+        j->d3d = true;
+        j->post_pending = true;
+        image->buffer = c->vkd3d->image;
+        image->format = j->image_half ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT;
+        image->width = j->f.render_width, image->height = j->f.render_height;
+        image->row_pitch = j->image_pitch;
+        Job* p = j.get();
+        c->jobs[p] = std::move(j);
+        while (c->jobs.size() > 64) c->jobs.erase(c->jobs.begin());
+        *job = p;
         return ONR_RR_OK;
     } catch (const std::exception& e) {
         if (c->state != ONR_RR_STATE_FAILED) {
@@ -4471,6 +4649,64 @@ int32_t RecordVk(void* ctx, const OnrRrFrame* f, void* cmd) {
         }
         return fail(ONR_RR_FAILED, e.what());
     }
+}
+
+// vkd3d-proton: the rest of a hop (the edit back in, the post, the output) into the second list, as record_vkd3d
+int32_t record_post_vkd3d(Ctx* c, Job& j, void* list, Tf tf) {
+    Vkd3d& x = *c->vkd3d;
+    Device& d = c->dev;
+    vk_harvest(c);
+    const uint32_t slot = vk_slot(c, "RecordPost");
+    if (slot == UINT32_MAX) return ONR_RR_BUSY;
+    auto* cl = onr::unwrap_d3d12_command_list(static_cast<ID3D12GraphicsCommandList*>(list));
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    if (FAILED(x.vi->BeginVkCommandBufferInterop(cl, &cb)) || !cb) {
+        cl->Release();
+        return fail(ONR_RR_FAILED, "RecordPost: vkd3d-proton BeginVkCommandBufferInterop failed");
+    }
+    // the host's edit (and everything before in the list) done and seen, and ours before what comes after
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    auto full = [&] { vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr); };
+    full();
+    const uint64_t seq = ++c->hq_seq_gen;
+    c->hq_expect[slot] = seq;
+    bool bound = false;
+    try {
+        d.bind(cb, c->hqp[slot]);
+        bound = true;
+        if (c->vk_direct_in_ok || c->vk_direct_out_ok) d.use_views(slot);
+        Rec r{d, c->kern, c->vinput.addr, c->voutput.addr, x.image_addr, c->hqnet[slot]};
+        d.stamp();
+        vkd3d_views(c, j);
+        std::string fb_out;
+        const bool direct_out = vk_direct_output(c, j, r, c->vk_direct_out_ok, fb_out);
+        if (direct_out) r.pack = "d3d_pack";
+        else {
+            vk_ensure(c, c->voutput, j.out_bytes);
+            r.output = c->voutput.addr;
+        }
+        record_post(c, r, j, tf);
+        if (direct_out) vk_output_written(cb);
+        else vk_copy_output(c, j, cb);
+        d.stamp();
+        vk_slot_seq(c, cb, slot, seq);
+    } catch (...) {
+        c->hq[slot] = 0;
+        c->hq_expect[slot] = 0;
+        if (bound) d.unbind();
+        full();
+        x.vi->EndVkCommandBufferInterop(cl);
+        cl->Release();
+        throw;
+    }
+    c->hq[slot] = d.queries();
+    d.unbind();
+    full();
+    x.vi->EndVkCommandBufferInterop(cl);
+    cl->Release();
+    return ONR_RR_OK;
 }
 
 int32_t PrepareVkDevice(void* phys, const void* info, void* out, void** setup) {
@@ -4532,8 +4768,9 @@ int32_t GetInfo(void* ctx, OnrRrInfo* info) {
     if (c->state == ONR_RR_STATE_BUILDING) msg = c->building ? "building the network (frames show the colour until it is ready)" : msg;
     copy_str(info->message, sizeof info->message, msg);
     if (info->size >= sizeof(OnrRrInfo)) {
-        info->compiler = c->aco ? (c->legacy_llpc ? 2 : 1) : 0;
-        copy_str(info->compiler_message, sizeof info->compiler_message, c->aco ? std::string() : c->compiler_why);
+        const bool aco = c->aco || radv_aco_set(c);
+        info->compiler = aco ? (c->legacy_llpc ? 2 : 1) : 0;
+        copy_str(info->compiler_message, sizeof info->compiler_message, aco ? std::string() : c->compiler_why);
     }
     if (info->size >= ONR_RR_INFO_SIZE_V2) {
         info->backend = c->vkd3d ? ONR_RR_BACKEND_D3D12 : c->vk_host ? ONR_RR_BACKEND_VULKAN_HOST : c->use_d3d ? ONR_RR_BACKEND_D3D12 : ONR_RR_BACKEND_VULKAN;
@@ -4613,7 +4850,7 @@ extern "C" int32_t OnrRrSetFp8(void* context, int32_t on) {
 extern "C" int32_t OnrRrGetFp8(void* context) {
     if (!context) return 0;
     auto* c = static_cast<Ctx*>(context);
-    if (!c->aco) {   // the default set, as 0.1.7
+    if (!c->aco_set) {   // the default set, as 0.1.7
         if (!c->f8_host_req) return 0;
         if (c->f8_failed || c->lite_failed) return 3;
         if (!c->lite_want) return 4;

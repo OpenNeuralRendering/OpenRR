@@ -8,18 +8,19 @@ inside the [OpenNR OptiScaler fork](https://github.com/MatheusFerreiraS/OpenNR-O
 Ray Reconstruction, OptiScaler hands the frame to OpenRR. RX 7000 cards and RDNA3 / RDNA 3.5 graphics are
 experimental.
 
-**Status:** version 0.2.0 released.
+**Status:** 0.2.1, released on 2026-12-21. Linux through Proton is experimental.
 
 Copyright (c) 2026 Matheus Ferreira de Souza. License: GPL-3.0-or-later; 0.1.7 and earlier are MIT (see
 [License](#license)).
 
-Discord: <https://discord.gg/wYhvS3JSHM> · Ko-fi: <https://ko-fi.com/T6T213OVFE>
+Discord: <https://discord.gg/2Tvt9KNWTt> · Ko-fi: <https://ko-fi.com/T6T213OVFE>
 
 ## Requirements
 
 - **Card**: an RX 9000 card (RDNA4). RX 7000 cards and RDNA3 / RDNA 3.5 graphics (Radeon 780M, 890M, 8060S) are
   experimental, with kernels built for RDNA3. Other cards are not supported yet.
-- **Driver**: a current AMD Adrenalin driver. No minimum version is set yet.
+- **Driver**: a current AMD Adrenalin driver. No minimum version is set yet. On Linux, Mesa's RADV: see
+  [OpenNR on Linux](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler/blob/dlss-neural-rendering/docs/LINUX.md).
 - **Game**: a D3D12 or Vulkan game that uses DLSS Ray Reconstruction.
 - **NVIDIA's file**: `nvngx_dlssd.dll` 310.7.128, 310.9.0, 310.9.1 or 310.9.16. OpenRR builds its weights from this
   file when the game starts. If the game ships another version, Ray Reconstruction stays on FSR-RR. This project does
@@ -44,6 +45,9 @@ Three modes, picked in the menu or with `Mode` in `[OpenNR-RR]` (`new`, `fast`, 
 the New and Fast networks in FP8 on RX 9000 (about 1-2% less GPU time) and changes live; the first time it builds its
 kernels in the background. Very bright points (sparks, small lights) may look a little different. Legacy ignores it,
 and RX 7000 cards don't have it.
+
+**SSS guide values** (menu, or `ClampSssGuide` in `[OpenNR-RR]`), off by default: "Clamp negatives" makes the noise on
+glass in Resident Evil Requiem less visible up close. It is a workaround: the game sends those values on purpose.
 
 ## Plugin for the official OptiScaler (`openrr-amd.asi`)
 
@@ -126,6 +130,13 @@ cmake -S gpu -B build-asi -G "Visual Studio 18 2026" -A x64 -DONR_ASI=ON
 cmake --build build-asi --config Release --target asi_stage
 ```
 
+For Linux (RADV, RX 9000) the same set is built once more with `-DONR_RADV=ON`, whose `stage\opennr-rr\shaders\` ships as
+`shaders-radv`: no records, RADV compiles its SPIR-V. Without the folder Linux runs `shaders`.
+
+The records match the SPIR-V byte for byte, so `gpu/shaders-aco` stays at what they were captured from;
+`python tools/check_aco_set.py <opennr-rr folder>` fails when a kernel of a package has no record.
+`asi/build/mesa/WSL.md` is how the records are made again (WSL on a Windows machine is enough).
+
 | Path | What |
 |---|---|
 | `gpu\` | the kernels (GLSL compute), the engine, the weight loader and a test harness |
@@ -138,12 +149,15 @@ cmake --build build-asi --config Release --target asi_stage
   on FSR-RR.
 - NR on OpenRR's image does not run in Vulkan games yet.
 - FP8 is RX 9000 only.
+- Linux: only the RX 9070 XT has been tested.
+- Noise on glass and reflections while the camera moves (Resident Evil Requiem) comes from preset F itself: NVIDIA cards
+  show it too with that preset.
 - DOOM: The Dark Ages is not supported: its menu hides DLSS on AMD GPUs.
 
 ## Related projects
 
-- OpenSR: DLSS Super Resolution on AMD (not public yet).
-- OpenFG: DLSS Frame Generation on AMD (not public yet).
+- [OpenSR](https://github.com/OpenNeuralRendering/OpenSR): DLSS Super Resolution on AMD.
+- [OpenFG](https://github.com/OpenNeuralRendering/OpenFG): DLSS Frame Generation on AMD.
 - [OpenNR OptiScaler fork](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler) and the
   [OpenNR Installer](https://github.com/zmodelerlover/OpenNR-Installer/releases).
 
@@ -151,7 +165,8 @@ cmake --build build-asi --config Release --target asi_stage
 
 - TheAutomatic: the OptiScaler plugin, the per-command-list lifecycle and the ACO kernel set (from his OpenRR-ASI
   fork), memory, startup and DRS preallocation work (pull request #1), and the RR_Contrast reference inputs used
-  to compare OpenRR with NVIDIA's runtime.
+  to compare OpenRR with NVIDIA's runtime. 0.2.1 also takes fixes from his
+  [OtterRR](https://github.com/TheAutomatic/OtterRR).
 - mochizuki0323 ([DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD)): the DLSS 5 NR that runs on OpenRR's image.
 
 ## License

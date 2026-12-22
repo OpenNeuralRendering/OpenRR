@@ -273,6 +273,7 @@ layout(push_constant, scalar) uniform P {
 #endif
 #define ROW gl_CooperativeMatrixLayoutRowMajor
 #define COL gl_CooperativeMatrixLayoutColumnMajor
+#include "onr_aco.glsl"
 
 #if ONR_FAST
 // transposed body (onr_block_fast.glsl): on the levels with one subgroup per row tile, and with two (TR2)
@@ -497,7 +498,7 @@ uint plane_index(ivec2 p, int c) { return plane_index_sz(p, c, pc.size); }
 #define HEAD_RZ(x) half_rz(x)
 #endif
 float16_t sigmoid16(float16_t d) {
-    precise float e = exp2(float(d) * uintBitsToFloat(0xbfb8aa3bu));
+    precise float e = exp2(max(float(d), -80.0) * uintBitsToFloat(0xbfb8aa3bu));
     return float16_t(SIG_RCP(e + 1.0));
 }
 
@@ -610,7 +611,7 @@ float tanh_f32(float x) {
 // fp32 accumulator starting from a bias row vector b[n0 .. n0 + 16) (stride 0: every row the same)
 ACC bias_acc(F16Buf b, uint n0) {
     MH h;
-    coopMatLoad(h, b.v, n0, 0u, ROW);
+    BLD(h, b, n0, 0u, ROW);
     return ACC(h);
 }
 
@@ -624,8 +625,8 @@ void main() {
     float16_t ls2 = uint16BitsToFloat16(uint16_t(pc.ls >> 16));
 #if ENC_K8
     MA mlo, mhi;
-    coopMatLoad(mlo, pc.mask.v, 0u, 16u, ROW);
-    coopMatLoad(mhi, pc.mask.v, 256u, 16u, ROW);
+    BLD(mlo, pc.mask, 0u, 16u, ROW);
+    BLD(mhi, pc.mask, 256u, 16u, ROW);
 #endif
 
 #if ENC_MERGE_IN
@@ -652,7 +653,7 @@ void main() {
             MA a;
             MB b;
             coopMatLoad(a, lds, QO + mt * 16u * 4u * ENC_CIN + k, 4u * ENC_CIN, ROW);
-            coopMatLoad(b, pc.mrg_w.v, ENC_CO * 4u * ENC_C + nt * 16u * 4u * ENC_CIN + k, 4u * ENC_CIN, COL);
+            BLD(b, pc.mrg_w, ENC_CO * 4u * ENC_C + nt * 16u * 4u * ENC_CIN + k, 4u * ENC_CIN, COL);
             STEP(acc, a, b)
         }
         coopMatStore(MH(acc), lds, XS + mt * 16u * ENC_C + nt * 16u, ENC_C, ROW);
@@ -683,7 +684,7 @@ void main() {
             MA a;
             MB b;
             coopMatLoad(a, lds, SS + k, ENC_CP, ROW);
-            coopMatLoad(b, pc.up_w.v, (pos * ENC_C + nt * 16u) * ENC_CP + k, ENC_CP, COL);
+            BLD(b, pc.up_w, (pos * ENC_C + nt * 16u) * ENC_CP + k, ENC_CP, COL);
             STEP(acc, a, b)
         }
         coopMatStore(MH(acc), lds, QO + pos * 16u * ENC_C + nt * 16u, ENC_C, ROW);
@@ -736,7 +737,7 @@ void main() {
             MA a;
             MB b;
             coopMatLoad(a, lds, QO + mt * 1024u + k, 64u, ROW);
-            coopMatLoad(b, pc.mrg_w.v, nt * 1024u + k, 64u, COL);
+            BLD(b, pc.mrg_w, nt * 1024u + k, 64u, COL);
             STEP(acc, a, b)
         }
         MH h = MH(acc);
@@ -751,7 +752,7 @@ void main() {
             MA a;
             MB b;
             coopMatLoad(a, lds, SS + mt * 1024u + k, 64u, ROW);
-            coopMatLoad(b, pc.mrg_w.v, 4096u + nt * 1024u + k, 64u, COL);
+            BLD(b, pc.mrg_w, 4096u + nt * 1024u + k, 64u, COL);
             STEP(acc, a, b)
         }
         coopMatStore(MH(acc), lds, XS + mt * 512u + nt * 16u, 32u, ROW);
@@ -783,7 +784,7 @@ void main() {
             MA a;
             MB b;
             coopMatLoad(a, lds, XS + mt * 16u * ENC_C + k, ENC_C, ROW);
-            coopMatLoad(b, pc.in_a.v, nt * 16u * ENC_C + k, ENC_C, COL);
+            BLD(b, pc.in_a, nt * 16u * ENC_C + k, ENC_C, COL);
             STEP(acc, a, b)
         }
         coopMatStore(MH(acc), lds, QO + mt * 16u * ENC_X + nt * 16u, ENC_X, ROW);
@@ -814,14 +815,14 @@ void main() {
                     MA a;
                     MB b;
                     coopMatLoad(a, lds, XS + mt * 16u * ENC_C + k, ENC_C, ROW);
-                    coopMatLoad(b, pc.in_b.v, (hd * 32u + nt * 16u) * ENC_C + k, ENC_C, COL);
+                    BLD(b, pc.in_b, (hd * 32u + nt * 16u) * ENC_C + k, ENC_C, COL);
                     STEP(acc, a, b)
                 }
                 coopMatStore(MH(acc), lds, VH + mt * 16u * 32u + nt * 16u, 32u, ROW);
             } else {
                 uint mt = (tile - 8u) >> 2, nt = (tile - 8u) & 3u;
                 MH bh;
-                coopMatLoad(bh, pc.bias.v, hd * 4096u + mt * 16u * 64u + nt * 16u, 64u, ROW);
+                BLD(bh, pc.bias, hd * 4096u + mt * 16u * 64u + nt * 16u, 64u, ROW);
                 ACC acc = ACC(bh);
                 for (uint k = 0u; k < 32u; k += 16u) {
                     MA a;
@@ -927,7 +928,7 @@ void main() {
             MA a;
             MB b;
             coopMatLoad(a, lds, QO + mt * 16u * ENC_X + k, ENC_X, ROW);
-            coopMatLoad(b, pc.wout.v, nt * 16u * ENC_X + k, ENC_X, COL);
+            BLD(b, pc.wout, nt * 16u * ENC_X + k, ENC_X, COL);
             STEP(acc, a, b)
         }
         MH a16 = MH(acc), xt;
@@ -963,7 +964,7 @@ void main() {
                 MA a;
                 MB b;
                 coopMatLoad(a, lds, XS + mt * 16u * ENC_C + k, ENC_C, ROW);
-                coopMatLoad(b, pc.fc1.v, (j + nt * 16u) * ENC_C + k, ENC_C, COL);
+                BLD(b, pc.fc1, (j + nt * 16u) * ENC_C + k, ENC_C, COL);
                 STEP(acc, a, b)
             }
             MH h = MH(acc);
@@ -975,8 +976,8 @@ void main() {
         coopMatLoad(a0, lds, VH + sg() * 16u * 32u, 32u, ROW);
         coopMatLoad(a1, lds, VH + sg() * 16u * 32u + 16u, 32u, ROW);
 #define FC2(cn, n) { MB b; \
-        coopMatLoad(b, pc.fc2.v, (n) * 16u * HID + j, HID, COL); STEP(cn, a0, b) \
-        coopMatLoad(b, pc.fc2.v, (n) * 16u * HID + j + 16u, HID, COL); STEP(cn, a1, b) }
+        BLD(b, pc.fc2, (n) * 16u * HID + j, HID, COL); STEP(cn, a0, b) \
+        BLD(b, pc.fc2, (n) * 16u * HID + j + 16u, HID, COL); STEP(cn, a1, b) }
         FC2(c0, 0u) FC2(c1, 1u)
 #if NT > 2
         FC2(c2, 2u) FC2(c3, 3u)
@@ -1037,7 +1038,7 @@ void main() {
             MA a;
             MB b;
             coopMatLoad(a, lds, QO + sg() * 16u * ENC_C + k, ENC_C, ROW);
-            coopMatLoad(b, pc.dfn_w.v, k, ENC_C, COL);
+            BLD(b, pc.dfn_w, k, ENC_C, COL);
             STEP(acc, a, b)
         }
         coopMatStore(MH(acc), lds, VH + sg() * 16u * 16u, 16u, ROW);
@@ -1124,7 +1125,7 @@ void main() {
             MA a;
             MB b;
             coopMatLoad(a, lds, QO + sg() * 16u * ENC_C + k, ENC_C, ROW);
-            coopMatLoad(b, pc.dfn_w.v, k, ENC_C, COL);
+            BLD(b, pc.dfn_w, k, ENC_C, COL);
             STEP(acc, a, b)
         }
         coopMatStore(MH(acc), lds, VH + sg() * 16u * 16u, 16u, ROW);
@@ -1142,7 +1143,7 @@ void main() {
             MA a;
             MB b;
             coopMatLoad(a, lds, XS + k, 4u * ENC_C, ROW);
-            coopMatLoad(b, pc.mrg_w.v, nt * 16u * 4u * ENC_C + k, 4u * ENC_C, COL);
+            BLD(b, pc.mrg_w, nt * 16u * 4u * ENC_C + k, 4u * ENC_C, COL);
             STEP(acc, a, b)
         }
         coopMatStore(MH(acc), lds, SS + nt * 16u, ENC_CO, ROW);
@@ -1158,7 +1159,7 @@ void main() {
             uint pi = uint(p.y * pc.size.x + p.x) * 4u;
             float16_t s = uint16BitsToFloat16(uint16_t(pc.s_dfn));
             for (int c = 0; c < 3; ++c) {
-                precise float e = exp2(float(lds[VH + lid * 16u + uint(c)]) * uintBitsToFloat(0xbfb8aa3bu));
+                precise float e = exp2(max(float(lds[VH + lid * 16u + uint(c)]), -80.0) * uintBitsToFloat(0xbfb8aa3bu));
                 float16_t g = float16_t(rcp_rn(e + 1.0));
                 precise float16_t gs = g * s;
                 precise float16_t v = pc.dfn_in.v[pi + uint(c)] * gs;

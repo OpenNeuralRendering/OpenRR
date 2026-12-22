@@ -51,14 +51,54 @@ float clamp_float(const std::string& v, float lo, float hi, float def) {
     return std::isnan(x) ? def : std::clamp(x, lo, hi);
 }
 
-uint64_t stamp_of(const std::string& path) {
+struct FileStamp {
+    uint64_t mtime = 0;
+    uint64_t size = 0;
+    bool operator==(const FileStamp& o) const { return mtime == o.mtime && size == o.size; }
+    bool operator!=(const FileStamp& o) const { return !(*this == o); }
+};
+
+enum class StampState { Present, Missing, TransientError };
+
+struct StampProbe {
+    StampState state = StampState::Missing;
+    FileStamp stamp{};
+};
+
+StampProbe probe_stamp(const std::string& path) {
     WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!openrr::u8::attributes_ex(path.c_str(), &data)) return 0;
-    return (uint64_t(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
+    if (openrr::u8::attributes_ex(path.c_str(), &data)) {
+        return {
+            StampState::Present,
+            FileStamp{
+                (uint64_t(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime,
+                (uint64_t(data.nFileSizeHigh) << 32) | data.nFileSizeLow,
+            },
+        };
+    }
+    const DWORD err = GetLastError();
+    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+        return {StampState::Missing, {}};
+    }
+    return {StampState::TransientError, {}};
+}
+
+std::string normalize_cmp_path(std::string p) {
+    for (char& c : p) {
+        if (c == '/') c = '\\';
+        else c = char(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return p;
+}
+
+std::string basename_of(const std::string& p) {
+    const size_t pos = p.find_last_of("\\/");
+    return pos == std::string::npos ? p : p.substr(pos + 1);
 }
 
 std::mutex g_cfg_mutex;
-uint64_t g_cfg_stamp = 0;
+std::optional<FileStamp> g_cfg_stamp;
+bool g_cfg_initialized = false;
 ULONGLONG g_cfg_checked_ms = 0;
 bool g_cfg_dirty = true;
 Config g_cfg{};
@@ -70,7 +110,7 @@ const char kDefaultIni[] =
     "Enabled = true\n\n"
     "; Menu language inside OptiScaler's PLUGINS -> OpenRR tab:\n"
     ";   empty (English), or stem of openrr-amd\\lang\\<name>.txt (e.g. zh-CN, ja, ko)\n"
-    "; Language =\n\n"
+    "Language =\n\n"
     "; Execution backend for D3D12 games:\n"
     ";   auto   = D3D12 Direct ELF into the game's command list (falls back to Vulkan interop bridge if unavailable)\n"
     ";   d3d12  = D3D12 Direct ELF\n"
@@ -134,22 +174,58 @@ const char kDefaultIni[] =
     ";CaptureFrames = 16\n"
     ";CaptureRef = 1\n";
 
-Config load_file(const std::string& path) {
+enum class LoadStatus { Ok, ReadFailed, TransientInvalid };
+
+LoadStatus load_file_checked(const std::string& path, Config& out, bool strict_syntax) {
     Config c{};
-    FILE* f = openrr::u8::fopen(path.c_str(), "rb");
-    if (!f) return c;
+    // Share read-only so concurrent non-atomic editor writes fail closed instead of returning a truncated prefix.
+    const HANDLE h = openrr::u8::create_file(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                             FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return LoadStatus::ReadFailed;
     std::string raw;
     char buf[4096];
-    for (size_t got; (got = std::fread(buf, 1, sizeof buf, f)) > 0;) raw.append(buf, got);
-    std::fclose(f);
+    DWORD got = 0;
+    bool read_ok = true;
+    while ((read_ok = (ReadFile(h, buf, sizeof buf, &got, nullptr) != 0)) && got > 0) {
+        raw.append(buf, got);
+    }
+    CloseHandle(h);
+    if (!read_ok) return LoadStatus::ReadFailed;
     openrr::u8::decode_ini_text(raw);
+
+    if (strict_syntax) {
+        bool has_any_non_ws = false;
+        for (unsigned char ch : raw) {
+            if (!std::isspace(ch)) { has_any_non_ws = true; break; }
+        }
+        if (!has_any_non_ws) return LoadStatus::TransientInvalid;
+        for (size_t at = 0; at < raw.size();) {
+            const size_t eol = raw.find('\n', at);
+            std::string t = raw.substr(at, eol == std::string::npos ? std::string::npos : eol - at);
+            at = eol == std::string::npos ? raw.size() : eol + 1;
+            openrr::u8::strip_ini_comment(t);
+            t = trim(t);
+            if (t.empty()) continue;
+            if (t.front() == '[') {
+                const auto e = t.find(']');
+                if (e == std::string::npos || trim(t.substr(1, e - 1)).empty()) {
+                    return LoadStatus::TransientInvalid;
+                }
+                continue;
+            }
+            const auto eq = t.find('=');
+            if (eq == std::string::npos || trim(t.substr(0, eq)).empty()) {
+                return LoadStatus::TransientInvalid;
+            }
+        }
+    }
+
     std::string section;
     for (size_t at = 0; at < raw.size();) {
         const size_t eol = raw.find('\n', at);
         std::string t = raw.substr(at, eol == std::string::npos ? std::string::npos : eol - at);
         at = eol == std::string::npos ? raw.size() : eol + 1;
-        const auto comment = t.find_first_of(";#");
-        if (comment != std::string::npos) t = t.substr(0, comment);
+        openrr::u8::strip_ini_comment(t);
         t = trim(t);
         if (t.empty()) continue;
         if (t.front() == '[') {
@@ -208,7 +284,48 @@ Config load_file(const std::string& path) {
             }
         }
     }
-    return c;
+    out = std::move(c);
+    return LoadStatus::Ok;
+}
+
+std::string describe_effective_diff(const Config& a, const Config& b) {
+    std::string out;
+    auto add = [&](const std::string& item) {
+        if (!out.empty()) out += ", ";
+        out += item;
+    };
+    if (a.enabled != b.enabled) add(std::string("Enabled=") + (b.enabled ? "true" : "false"));
+    if (a.mode != b.mode) add("Mode=" + std::to_string(b.mode));
+    if (a.compiler != b.compiler) add("Compiler=" + std::to_string(b.compiler));
+    if (a.backend != b.backend) add("Backend=" + b.backend);
+    if (a.coexist_split != b.coexist_split) add("CoexistSplit=" + b.coexist_split);
+    if (a.vk_input_layout != b.vk_input_layout) add("VkInputLayout=" + b.vk_input_layout);
+    if (a.hardware_depth != b.hardware_depth) {
+        add(std::string("HardwareDepth=") +
+            (!b.hardware_depth.has_value() ? "auto" : (*b.hardware_depth ? "true" : "false")));
+    }
+    const bool guides_changed =
+        a.use_disocclusion_mask != b.use_disocclusion_mask ||
+        a.invert_disocclusion_mask != b.invert_disocclusion_mask ||
+        a.clamp_disocclusion_mask != b.clamp_disocclusion_mask ||
+        std::fabs(a.disocclusion_mask_scale - b.disocclusion_mask_scale) > 1e-4f ||
+        a.use_sss_guide != b.use_sss_guide ||
+        a.use_responsivity_mask != b.use_responsivity_mask ||
+        a.use_color_before_transparency != b.use_color_before_transparency ||
+        a.use_depth_of_field_guide != b.use_depth_of_field_guide ||
+        a.use_reflection_motion_vectors != b.use_reflection_motion_vectors ||
+        a.use_layer_opacity_and_motion != b.use_layer_opacity_and_motion;
+    if (guides_changed) add("Guides=updated");
+    if (a.capture_enabled != b.capture_enabled || a.capture_dir != b.capture_dir ||
+        a.capture_frames != b.capture_frames || a.capture_ref != b.capture_ref) {
+        add(std::string("Capture=") + (b.capture_enabled ? "on" : "off") + "[" + std::to_string(b.capture_frames) + "f]");
+    }
+    return out;
+}
+
+std::string config_path() {
+    const std::string folder = module_folder();
+    return (folder.empty() ? std::string() : folder + "\\") + "openrr-amd.ini";
 }
 
 } // namespace
@@ -221,7 +338,9 @@ int network_mode_level(const std::string& value) {
 }
 
 Config load_config_file(const std::string& path) {
-    return load_file(path);
+    Config c{};
+    if (load_file_checked(path, c, /*strict_syntax=*/false) == LoadStatus::Ok) return c;
+    return Config{};
 }
 
 void restore_ini(const std::string& folder) {
@@ -240,20 +359,57 @@ void touch_config() {
     g_cfg_dirty = true;
 }
 
+void notify_internal_save(const std::string& path) {
+    const std::string own = config_path();
+    if (normalize_cmp_path(path) != normalize_cmp_path(own)) return;
+    std::lock_guard<std::mutex> lock(g_cfg_mutex);
+    const StampProbe probe = probe_stamp(path);
+    if (probe.state != StampState::Present) {
+        g_cfg_dirty = true;
+        return;
+    }
+    Config parsed{};
+    if (load_file_checked(path, parsed, /*strict_syntax=*/false) != LoadStatus::Ok) {
+        g_cfg_dirty = true;
+        return;
+    }
+    g_cfg = std::move(parsed);
+    g_cfg_stamp = probe.stamp;
+    g_cfg_checked_ms = GetTickCount64();
+    g_cfg_dirty = false;
+    g_cfg_initialized = true;
+}
+
 Config current_config() {
     std::lock_guard<std::mutex> lock(g_cfg_mutex);
     const ULONGLONG now = GetTickCount64();
-    if (!g_cfg_dirty && g_cfg_checked_ms && now - g_cfg_checked_ms < 500) {
+    if (!g_cfg_dirty && g_cfg_checked_ms && now >= g_cfg_checked_ms && (now - g_cfg_checked_ms) < 500) {
         return g_cfg;
     }
     g_cfg_checked_ms = now;
-    const std::string folder = module_folder();
-    const std::string path = (folder.empty() ? std::string() : folder + "\\") + "openrr-amd.ini";
-    const uint64_t st = stamp_of(path);
-    if (g_cfg_dirty || st != g_cfg_stamp) {
-        g_cfg = load_file(path);
+    const std::string path = config_path();
+    const StampProbe probe = probe_stamp(path);
+    // Keep the cached config on a transient OS stat error (sharing violation, access denied, delete pending).
+    if (probe.state == StampState::TransientError) return g_cfg;
+    std::optional<FileStamp> st;
+    if (probe.state == StampState::Present) st = probe.stamp;
+    if (g_cfg_dirty || !g_cfg_initialized || st != g_cfg_stamp) {
+        const Config prev_cfg = g_cfg;
+        const bool was_init = g_cfg_initialized;
+        Config next_cfg{};
+        if (st) {
+            // Keep the last good config on a locked file or an empty/malformed write in progress.
+            if (load_file_checked(path, next_cfg, /*strict_syntax=*/was_init) != LoadStatus::Ok) return g_cfg;
+        }
+        const std::string diff = was_init ? describe_effective_diff(prev_cfg, next_cfg) : std::string();
+        g_cfg = std::move(next_cfg);
         g_cfg_stamp = st;
         g_cfg_dirty = false;
+        g_cfg_initialized = true;
+        if (was_init && !diff.empty()) {
+            log("[openrr] config reloaded from %s (%s%s)", basename_of(path).c_str(), st ? "" : "restored defaults: ",
+                diff.c_str());
+        }
     }
     return g_cfg;
 }

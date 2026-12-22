@@ -14,7 +14,7 @@
 // timing only: weight fragments read from the LDS (values meaningless)
 #define WLD(m, buf, off, stride, lay) coopMatLoad(m, lds, ((off) & 1023u) & ~15u, 16u, lay)
 #else
-#define WLD(m, buf, off, stride, lay) coopMatLoad(m, buf, off, stride, lay)
+#define WLD(m, buf, off, stride, lay) BLD(m, buf, off, stride, lay)
 #endif
 // the same 16 record bytes as REC2 (onr_block_fast.glsl) as e4m3 B tiles (OCP codes), for LT_UP8 / LT_MI8
 #define REC2Y(ya, yb, w_) [[unroll]] for (int k_ = 0; k_ < 4; ++k_) { uint o_ = OCP4(w_[k_]); \
@@ -32,15 +32,19 @@
 #define W2P(M) M(0, 0, 1) M(1, 2, 3) W2P2(M)
 // C = 96: the out projection after both token tiles' attention (each wout fragment loaded once, at use) and the
 // MLP in 32-neuron slices
+// ONR_ACO_LD (RADV, RX 7000): ACO keeps the loads where they are written, so both forms with the fewest registers (the
+// same products in the same order per accumulator); the others spill 200 to 400 registers there
 #ifndef W2_DEFER
-#if NT > 4
+#if NT > 4 || defined(ONR_ACO_LD)
 #define W2_DEFER 1
 #else
 #define W2_DEFER 0
 #endif
 #endif
 #ifndef W2_SL
-#if NT > 4
+#ifdef ONR_ACO_LD
+#define W2_SL 16
+#elif NT > 4
 #define W2_SL 32
 #else
 #define W2_SL 64
@@ -110,14 +114,14 @@ void main() {
         uvec4 w3 = lo.v[plane_index_sz(q, 96 + int(hh) * 16, pc.lo_size) >> 4];
         MB a6, a7;
         REC2B(a6, a7, w3)
-#define UP_K3(o_) coopMatLoad(w_, pc.up_w.v, o_ + 96u, ENC_CP, ROW); MMA(u, w_, a6) coopMatLoad(w_, pc.up_w.v, o_ + 112u, ENC_CP, ROW); MMA(u, w_, a7)
+#define UP_K3(o_) BLD(w_, pc.up_w, o_ + 96u, ENC_CP, ROW); MMA(u, w_, a6) BLD(w_, pc.up_w, o_ + 112u, ENC_CP, ROW); MMA(u, w_, a7)
 #else
 #define UP_K3(o_)
 #endif
 #define UP_T(p, n) { ACC u = bias_acc_t(pc.up_b, (p) * ENC_C + (n) * 16u); MA w_; uint o_ = ((p) * ENC_C + (n) * 16u) * ENC_CP; \
-            coopMatLoad(w_, pc.up_w.v, o_, ENC_CP, ROW); MMA(u, w_, a0) coopMatLoad(w_, pc.up_w.v, o_ + 16u, ENC_CP, ROW); MMA(u, w_, a1) \
-            coopMatLoad(w_, pc.up_w.v, o_ + 32u, ENC_CP, ROW); MMA(u, w_, a2) coopMatLoad(w_, pc.up_w.v, o_ + 48u, ENC_CP, ROW); MMA(u, w_, a3) \
-            coopMatLoad(w_, pc.up_w.v, o_ + 64u, ENC_CP, ROW); MMA(u, w_, a4) coopMatLoad(w_, pc.up_w.v, o_ + 80u, ENC_CP, ROW); MMA(u, w_, a5) UP_K3(o_) \
+            BLD(w_, pc.up_w, o_, ENC_CP, ROW); MMA(u, w_, a0) BLD(w_, pc.up_w, o_ + 16u, ENC_CP, ROW); MMA(u, w_, a1) \
+            BLD(w_, pc.up_w, o_ + 32u, ENC_CP, ROW); MMA(u, w_, a2) BLD(w_, pc.up_w, o_ + 48u, ENC_CP, ROW); MMA(u, w_, a3) \
+            BLD(w_, pc.up_w, o_ + 64u, ENC_CP, ROW); MMA(u, w_, a4) BLD(w_, pc.up_w, o_ + 80u, ENC_CP, ROW); MMA(u, w_, a5) UP_K3(o_) \
             ROWS8(h_, MH(u)) lds4[(((p) * 16u + (ln & 15u)) * ENC_C + (n) * 16u + 8u * hh) >> 3] = uvec4(packFloat2x16(f16vec2(h_[0], h_[1])), \
                 packFloat2x16(f16vec2(h_[2], h_[3])), packFloat2x16(f16vec2(h_[4], h_[5])), packFloat2x16(f16vec2(h_[6], h_[7]))); }
 #endif
@@ -159,7 +163,7 @@ void main() {
 #define MI_A MA
 #define MI_B MB
 #define MI_REC REC2B
-#define MI_W(m, o) WLD(m, pc.mrg_w.v, o, 4u * ENC_CIN, ROW)
+#define MI_W(m, o) WLD(m, pc.mrg_w, o, 4u * ENC_CIN, ROW)
 #endif
     {
         uvec4 wa[4], wb[4];
@@ -252,8 +256,8 @@ void main() {
 #define QV_TOK(xt, qa, qb, va, vb) { MB b_; XPB(b_, xt) MMA(qa, wa0, b_) MMA(qb, wa1, b_) \
             MA a_; XPA(a_, xt) MMA(va, a_, wb0) MMA(vb, a_, wb1) }
 #define QV_K(n, xa, xb) { MA wa0, wa1; MB wb0, wb1; \
-            WLD(wa0, pc.in_a.v, wq + (n) * 16u, ENC_C, ROW); WLD(wa1, pc.in_a.v, wq + 16u * ENC_C + (n) * 16u, ENC_C, ROW); \
-            WLD(wb0, pc.in_b.v, wq + (n) * 16u, ENC_C, COL); WLD(wb1, pc.in_b.v, wq + 16u * ENC_C + (n) * 16u, ENC_C, COL); \
+            WLD(wa0, pc.in_a, wq + (n) * 16u, ENC_C, ROW); WLD(wa1, pc.in_a, wq + 16u * ENC_C + (n) * 16u, ENC_C, ROW); \
+            WLD(wb0, pc.in_b, wq + (n) * 16u, ENC_C, COL); WLD(wb1, pc.in_b, wq + 16u * ENC_C + (n) * 16u, ENC_C, COL); \
             QV_TOK(xa, q00, q01, v00, v01) QV_TOK(xb, q10, q11, v10, v11) }
 #define QV_KN(n) QV_K(uint(n), x0##n, x1##n)
         W2T(QV_KN)
@@ -265,6 +269,7 @@ void main() {
         coopMatStore(q10, lds, W2Q + rb * QST, QST, COL); coopMatStore(q11, lds, W2Q + rb * QST + 16u, QST, COL);
         coopMatStore(v00, lds, W2V + ra, VST, VLAY); coopMatStore(v01, lds, W2V + 16u * VST + ra, VST, VLAY);
         coopMatStore(v10, lds, W2V + rb, VST, VLAY); coopMatStore(v11, lds, W2V + 16u * VST + rb, VST, VLAY);
+        PACKQ(q00) PACKQ(q01) PACKQ(q10) PACKQ(q11)
 #if !W2_DEFER && defined(LT_F8OUT)
         QA8 wo00, wo01, wo10, wo11, wo20, wo21, wo30, wo31;
 #define WO8(f, off) coopMatLoad(f, E4View(uint64_t(pc.wout)).v, E4T_OUT(off), 16u, ROW);
@@ -273,24 +278,24 @@ void main() {
 #elif !W2_DEFER
         // out projection fragments of the head: [channel tile][dim tile], K = 32 hd + dims
         MA wo00, wo01, wo10, wo11, wo20, wo21, wo30, wo31;
-        WLD(wo00, pc.wout.v, WT_OUT(hd * 32u), WS_OUT, ROW); WLD(wo01, pc.wout.v, WT_OUT(hd * 32u + 16u), WS_OUT, ROW);
-        WLD(wo10, pc.wout.v, WT_OUT(16u * ENC_X + hd * 32u), WS_OUT, ROW); WLD(wo11, pc.wout.v, WT_OUT(16u * ENC_X + hd * 32u + 16u), WS_OUT, ROW);
-        WLD(wo20, pc.wout.v, WT_OUT(32u * ENC_X + hd * 32u), WS_OUT, ROW); WLD(wo21, pc.wout.v, WT_OUT(32u * ENC_X + hd * 32u + 16u), WS_OUT, ROW);
-        WLD(wo30, pc.wout.v, WT_OUT(48u * ENC_X + hd * 32u), WS_OUT, ROW); WLD(wo31, pc.wout.v, WT_OUT(48u * ENC_X + hd * 32u + 16u), WS_OUT, ROW);
+        WLD(wo00, pc.wout, WT_OUT(hd * 32u), WS_OUT, ROW); WLD(wo01, pc.wout, WT_OUT(hd * 32u + 16u), WS_OUT, ROW);
+        WLD(wo10, pc.wout, WT_OUT(16u * ENC_X + hd * 32u), WS_OUT, ROW); WLD(wo11, pc.wout, WT_OUT(16u * ENC_X + hd * 32u + 16u), WS_OUT, ROW);
+        WLD(wo20, pc.wout, WT_OUT(32u * ENC_X + hd * 32u), WS_OUT, ROW); WLD(wo21, pc.wout, WT_OUT(32u * ENC_X + hd * 32u + 16u), WS_OUT, ROW);
+        WLD(wo30, pc.wout, WT_OUT(48u * ENC_X + hd * 32u), WS_OUT, ROW); WLD(wo31, pc.wout, WT_OUT(48u * ENC_X + hd * 32u + 16u), WS_OUT, ROW);
 #endif
         WG_SYNC();
         // own token tile: S^T [64 keys][16] = Q_keys Q_own^T + bias^T, softmax in registers (the transposed body's
         // tree), O^T = V^T P^T into o0, o1
 #define ATT(r0_, qo0, qo1, o0, o1) { \
             MH bh; \
-            coopMatLoad(bh, pc.bias.v, hd * 4096u + (r0_) * 64u, 64u, COL); ACC s0 = ACC(bh); \
-            coopMatLoad(bh, pc.bias.v, hd * 4096u + (r0_) * 64u + 16u, 64u, COL); ACC s1 = ACC(bh); \
-            coopMatLoad(bh, pc.bias.v, hd * 4096u + (r0_) * 64u + 32u, 64u, COL); ACC s2 = ACC(bh); \
-            coopMatLoad(bh, pc.bias.v, hd * 4096u + (r0_) * 64u + 48u, 64u, COL); ACC s3 = ACC(bh); \
-            { MB b_; MA a_; CPB(b_, qo0) \
+            BLD(bh, pc.bias, hd * 4096u + (r0_) * 64u, 64u, COL); ACC s0 = ACC(bh); \
+            BLD(bh, pc.bias, hd * 4096u + (r0_) * 64u + 16u, 64u, COL); ACC s1 = ACC(bh); \
+            BLD(bh, pc.bias, hd * 4096u + (r0_) * 64u + 32u, 64u, COL); ACC s2 = ACC(bh); \
+            BLD(bh, pc.bias, hd * 4096u + (r0_) * 64u + 48u, 64u, COL); ACC s3 = ACC(bh); \
+            { MB b_; MA a_; CPBQ(b_, qo0) \
               IFK((r0_) >> 4, 0u) { coopMatLoad(a_, lds, W2Q, QST, ROW); MMA(s0, a_, b_) } IFK((r0_) >> 4, 1u) { coopMatLoad(a_, lds, W2Q + 16u * QST, QST, ROW); MMA(s1, a_, b_) } \
               IFK((r0_) >> 4, 2u) { coopMatLoad(a_, lds, W2Q + 32u * QST, QST, ROW); MMA(s2, a_, b_) } IFK((r0_) >> 4, 3u) { coopMatLoad(a_, lds, W2Q + 48u * QST, QST, ROW); MMA(s3, a_, b_) } \
-              CPB(b_, qo1) \
+              CPBQ(b_, qo1) \
               IFK((r0_) >> 4, 0u) { coopMatLoad(a_, lds, W2Q + 16u, QST, ROW); MMA(s0, a_, b_) } IFK((r0_) >> 4, 1u) { coopMatLoad(a_, lds, W2Q + 16u * QST + 16u, QST, ROW); MMA(s1, a_, b_) } \
               IFK((r0_) >> 4, 2u) { coopMatLoad(a_, lds, W2Q + 32u * QST + 16u, QST, ROW); MMA(s2, a_, b_) } IFK((r0_) >> 4, 3u) { coopMatLoad(a_, lds, W2Q + 48u * QST + 16u, QST, ROW); MMA(s3, a_, b_) } } \
             MH p0 = MH(s0), p1 = MH(s1), p2 = MH(s2), p3 = MH(s3); \
@@ -336,11 +341,11 @@ void main() {
         {
             MB ba0, ba1, bb0, bb1;
             MH oh = MH(oa0); CPB(ba0, oh) oh = MH(oa1); CPB(ba1, oh) oh = MH(ob0); CPB(bb0, oh) oh = MH(ob1); CPB(bb1, oh)
-#define OUTP(n) { MA wo_; WLD(wo_, pc.wout.v, WT_OUT(uint(n) * 16u * ENC_X + hd * 32u), WS_OUT, ROW); MMA(c0##n, wo_, ba0) MMA(c1##n, wo_, bb0) \
-            WLD(wo_, pc.wout.v, WT_OUT(uint(n) * 16u * ENC_X + hd * 32u + 16u), WS_OUT, ROW); MMA(c0##n, wo_, ba1) MMA(c1##n, wo_, bb1) }
+#define OUTP(n) { MA wo_; WLD(wo_, pc.wout, WT_OUT(uint(n) * 16u * ENC_X + hd * 32u), WS_OUT, ROW); MMA(c0##n, wo_, ba0) MMA(c1##n, wo_, bb0) \
+            WLD(wo_, pc.wout, WT_OUT(uint(n) * 16u * ENC_X + hd * 32u + 16u), WS_OUT, ROW); MMA(c0##n, wo_, ba1) MMA(c1##n, wo_, bb1) }
 #if NT == 6
             // the wout fragments of channel tile n + 1 issued before the products of tile n
-#define OLD(f_, n, hl) WLD(f_, pc.wout.v, uint(n) * 16u * ENC_X + hd * 32u + (hl) * 16u, ENC_X, ROW);
+#define OLD(f_, n, hl) WLD(f_, pc.wout, uint(n) * 16u * ENC_X + hd * 32u + (hl) * 16u, ENC_X, ROW);
 #define OMM(n, f0_, f1_) MMA(c0##n, f0_, ba0) MMA(c1##n, f0_, bb0) MMA(c0##n, f1_, ba1) MMA(c1##n, f1_, bb1)
             { MA p0, p1, q0, q1;
               OLD(p0, 0, 0) OLD(p1, 0, 1) OLD(q0, 1, 0) OLD(q1, 1, 1)
@@ -440,7 +445,7 @@ void main() {
 #else
 #define FC2_45(m, ba, bb)
 #endif
-#define FC2_1(n, m, ba, bb) { MA g_; WLD(g_, pc.fc2.v, WT_FC2(uint(n) * 16u * HID + j + (m) * 16u), WS_FC2, ROW); MMA(c0##n, g_, ba) MMA(c1##n, g_, bb) }
+#define FC2_1(n, m, ba, bb) { MA g_; WLD(g_, pc.fc2, WT_FC2(uint(n) * 16u * HID + j + (m) * 16u), WS_FC2, ROW); MMA(c0##n, g_, ba) MMA(c1##n, g_, bb) }
 #define FC2_N(m, ha, hb) { MB ba_, bb_; CPB(ba_, ha) CPB(bb_, hb) \
             FC2_1(0, m, ba_, bb_) FC2_1(1, m, ba_, bb_) FC2_1(2, m, ba_, bb_) FC2_1(3, m, ba_, bb_) FC2_45(m, ba_, bb_) }
 #if W2_SL == 64
@@ -448,8 +453,8 @@ void main() {
         ACC hb0 = bias_acc_t(pc.fc1_b, j), hb1 = bias_acc_t(pc.fc1_b, j + 16u), hb2 = bias_acc_t(pc.fc1_b, j + 32u), hb3 = bias_acc_t(pc.fc1_b, j + 48u);
         ACC h00 = hb0, h01 = hb1, h02 = hb2, h03 = hb3, h10 = hb0, h11 = hb1, h12 = hb2, h13 = hb3;
 #define FC1_K(n, xa, xb) { MA f0, f1, f2, f3; MB b_; \
-            WLD(f0, pc.fc1.v, WT_FC1(j * ENC_C + (n) * 16u), WS_FC1, ROW); WLD(f1, pc.fc1.v, WT_FC1((j + 16u) * ENC_C + (n) * 16u), WS_FC1, ROW); \
-            WLD(f2, pc.fc1.v, WT_FC1((j + 32u) * ENC_C + (n) * 16u), WS_FC1, ROW); WLD(f3, pc.fc1.v, WT_FC1((j + 48u) * ENC_C + (n) * 16u), WS_FC1, ROW); \
+            WLD(f0, pc.fc1, WT_FC1(j * ENC_C + (n) * 16u), WS_FC1, ROW); WLD(f1, pc.fc1, WT_FC1((j + 16u) * ENC_C + (n) * 16u), WS_FC1, ROW); \
+            WLD(f2, pc.fc1, WT_FC1((j + 32u) * ENC_C + (n) * 16u), WS_FC1, ROW); WLD(f3, pc.fc1, WT_FC1((j + 48u) * ENC_C + (n) * 16u), WS_FC1, ROW); \
             XPB(b_, xa) MMA(h00, f0, b_) MMA(h01, f1, b_) MMA(h02, f2, b_) MMA(h03, f3, b_) \
             XPB(b_, xb) MMA(h10, f0, b_) MMA(h11, f1, b_) MMA(h12, f2, b_) MMA(h13, f3, b_) }
 #define FC1_KN(n) FC1_K(uint(n), x0##n, x1##n)
@@ -457,13 +462,23 @@ void main() {
         GELU1(h00) GELU1(h01) GELU1(h02) GELU1(h03) GELU1(h10) GELU1(h11) GELU1(h12) GELU1(h13)
         FC2_N(0u, h00, h10) FC2_N(1u, h01, h11) FC2_N(2u, h02, h12) FC2_N(3u, h03, h13)
     }
+#elif W2_SL == 16   // one hidden tile per token tile at a time: the fewest registers
+    for (uint j = 0u; j < LT_HID; j += 16u) {
+        ACC h00 = bias_acc_t(pc.fc1_b, j), h10 = h00;
+#define FC1_K1(n) { MA f0; MB b_; \
+            WLD(f0, pc.fc1, WT_FC1(j * ENC_C + uint(n) * 16u), WS_FC1, ROW); \
+            XPB(b_, x0##n) MMA(h00, f0, b_) XPB(b_, x1##n) MMA(h10, f0, b_) }
+        W2T(FC1_K1)
+        GELU1(h00) GELU1(h10)
+        FC2_N(0u, h00, h10)
+    }
 #else
     // 32-neuron slices: hidden tiles h0t (token tile a), h1t (b)
     for (uint j = 0u; j < LT_HID; j += 32u) {
         ACC hb0 = bias_acc_t(pc.fc1_b, j), hb1 = bias_acc_t(pc.fc1_b, j + 16u);
         ACC h00 = hb0, h01 = hb1, h10 = hb0, h11 = hb1;
 #define FC1_K2(n) { MA f0, f1; MB b_; \
-            WLD(f0, pc.fc1.v, WT_FC1(j * ENC_C + uint(n) * 16u), WS_FC1, ROW); WLD(f1, pc.fc1.v, WT_FC1((j + 16u) * ENC_C + uint(n) * 16u), WS_FC1, ROW); \
+            WLD(f0, pc.fc1, WT_FC1(j * ENC_C + uint(n) * 16u), WS_FC1, ROW); WLD(f1, pc.fc1, WT_FC1((j + 16u) * ENC_C + uint(n) * 16u), WS_FC1, ROW); \
             XPB(b_, x0##n) MMA(h00, f0, b_) MMA(h01, f1, b_) \
             XPB(b_, x1##n) MMA(h10, f0, b_) MMA(h11, f1, b_) }
         W2T(FC1_K2)
@@ -489,7 +504,7 @@ void main() {
         ACC da = bias_acc_t(pc.dfn_b, 0u), db = da;
         {
             MA dw; MB b_;
-#define DFN_K(n) coopMatLoad(dw, pc.dfn_w.v, uint(n) * 16u, ENC_C, ROW); XPB(b_, x0##n) MMA(da, dw, b_) XPB(b_, x1##n) MMA(db, dw, b_)
+#define DFN_K(n) BLD(dw, pc.dfn_w, uint(n) * 16u, ENC_C, ROW); XPB(b_, x0##n) MMA(da, dw, b_) XPB(b_, x1##n) MMA(db, dw, b_)
             W2T(DFN_K)
         }
 #if FRAG_ROWS
@@ -508,7 +523,7 @@ void main() {
             uint pi = uint(p.y * pc.size.x + p.x);
             f16vec4 im = F16x4Buf(uint64_t(pc.dfn_in)).v[pi];
             for (int c = 0; c < 3; ++c) {
-                precise float e = exp2(float(dv[c]) * uintBitsToFloat(0xbfb8aa3bu));
+                precise float e = exp2(max(float(dv[c]), -80.0) * uintBitsToFloat(0xbfb8aa3bu));
                 float16_t g = float16_t(SIG_RCP(e + 1.0));
                 precise float16_t gs = g * sd;
                 precise float16_t v = im[c] * gs;
@@ -562,11 +577,11 @@ void main() {
             MA a_;
             MB b_;
             coopMatLoad(a_, lds, k, 4u * ENC_C, ROW);
-            WLD(b_, pc.mrg_w.v, n0 * 16u * 4u * ENC_C + k, 4u * ENC_C, COL); MMA(m0, a_, b_)
-            WLD(b_, pc.mrg_w.v, (n0 * 16u + 16u) * 4u * ENC_C + k, 4u * ENC_C, COL); MMA(m1, a_, b_)
-            WLD(b_, pc.mrg_w.v, (n0 * 16u + 32u) * 4u * ENC_C + k, 4u * ENC_C, COL); MMA(m2, a_, b_)
+            WLD(b_, pc.mrg_w, n0 * 16u * 4u * ENC_C + k, 4u * ENC_C, COL); MMA(m0, a_, b_)
+            WLD(b_, pc.mrg_w, (n0 * 16u + 16u) * 4u * ENC_C + k, 4u * ENC_C, COL); MMA(m1, a_, b_)
+            WLD(b_, pc.mrg_w, (n0 * 16u + 32u) * 4u * ENC_C + k, 4u * ENC_C, COL); MMA(m2, a_, b_)
 #if ENC_CO > 96
-            WLD(b_, pc.mrg_w.v, (n0 * 16u + 48u) * 4u * ENC_C + k, 4u * ENC_C, COL); MMA(m3, a_, b_)
+            WLD(b_, pc.mrg_w, (n0 * 16u + 48u) * 4u * ENC_C + k, 4u * ENC_C, COL); MMA(m3, a_, b_)
 #endif
         }
         WG_SYNC();
@@ -599,7 +614,7 @@ void main() {
         ACC da = bias_acc_t(pc.dfn_b, 0u), db = da;
         {
             MA dw; MB b_;
-#define DFN_K(n) coopMatLoad(dw, pc.dfn_w.v, uint(n) * 16u, ENC_C, ROW); XPB(b_, x0##n) MMA(da, dw, b_) XPB(b_, x1##n) MMA(db, dw, b_)
+#define DFN_K(n) BLD(dw, pc.dfn_w, uint(n) * 16u, ENC_C, ROW); XPB(b_, x0##n) MMA(da, dw, b_) XPB(b_, x1##n) MMA(db, dw, b_)
             W2T(DFN_K)
         }
 #if FRAG_ROWS

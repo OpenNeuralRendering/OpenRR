@@ -391,7 +391,7 @@ void splat_pair(int X, float fx, float fy0, float fy1, out Splat s0, out Splat s
 // the upper pixel, the lower pixel's taps a row down
 Cand cs[4];
 float sat[4], rs;
-int g_nl, g_ns, g_sl[4];
+uint g_sl;
 vec2 g_q[4];
 float g_wc[4], g_cum;
 void pair_cands(int X, int Y0, float fx, float fy) {
@@ -429,32 +429,43 @@ void pair_cands(int X, int Y0, float fx, float fy) {
     precise float fx7 = float(X) + 0.5, fy10 = float(Y0) + 0.5;
     precise float cum = 0.0;
     bool live = true;
-    g_nl = 0, g_ns = 0;
+    int nl = 0, ns = 0;
+    uint sl0 = 0u, sl1 = 0u;
     g_q = vec2[4](vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0));
     [[unroll]] for (int i = 0; i < 4; ++i) {
-        g_sl[i] = -1;
         g_wc[i] = 0.0;
         if (!live) continue;
-        g_nl = i + 1;
+        nl = i + 1;
         precise float w = sat[i] * rs;
         g_wc[i] = w;
         precise float px = fx7 + cs[i].mx;
         precise float py = cs[i].my + fy10;
-        bool ok = !(px < 0.0) && !(px > float(pc.size.x)) && !(py < 0.0) && !(py > float(pc.size.y)) && (pc.reset & 1u) == 0u;
+        precise float py1 = py + 1.0;
+        // each row of the pair checks its own bounds: slot + 1 per candidate, 3 bits each, 0 = none (net_h)
+        bool ok_x = !(px < 0.0) && !(px > float(pc.size.x)) && (pc.reset & 1u) == 0u;
+        bool ok0 = ok_x && !(py < 0.0) && !(py > float(pc.size.y));
+        bool ok1 = ok_x && !(py1 < 0.0) && !(py1 > float(pc.size.y));
         bool same = false;
         [[unroll]] for (int k = 0; k < i; ++k)
-            if (!same && cs[k].mx == cs[i].mx && cs[k].my == cs[i].my) { g_sl[i] = g_sl[k]; same = true; }
-        if (!same && ok) {
-            [[unroll]] for (int k = 0; k <= i; ++k) if (g_ns == k) g_q[k] = vec2(px, py);
-            g_sl[i] = g_ns;
-            g_ns = g_ns + 1;
+            if (!same && cs[k].mx == cs[i].mx && cs[k].my == cs[i].my) {
+                sl0 |= ((sl0 >> uint(k * 3)) & 7u) << uint(i * 3);
+                sl1 |= ((sl1 >> uint(k * 3)) & 7u) << uint(i * 3);
+                same = true;
+            }
+        if (!same && (ok0 || ok1)) {
+            [[unroll]] for (int k = 0; k <= i; ++k) if (ns == k) g_q[k] = vec2(px, py);
+            uint sn = uint(ns + 1);
+            if (ok0) sl0 |= sn << uint(i * 3);
+            if (ok1) sl1 |= sn << uint(i * 3);
+            ns = ns + 1;
         }
         if (i == 0) cum = w; else cum = cum + w;
         live = !(cum >= uintBitsToFloat(0x3f666666u)) && !isnan(cum);
     }
+    g_sl = sl0 | (sl1 << 12u) | (uint(nl) << 24u) | (uint(ns) << 28u);
     g_cum = cum;
 #if defined(POST_DELTA) && defined(LT_DLT_PAIR)
-    dh_catrom_pair(g_q[0].x, g_q[0].y);
+    if (((sl0 | sl1) & 7u) != 0u) dh_catrom_pair(g_q[0].x, g_q[0].y);
 #endif
 }
 #endif
@@ -532,22 +543,26 @@ void pixel(int X, int Y, float fx, float fy, Splat sp, out vec3 out1, out vec3 o
     // index any lane needs), then the sum in candidate order
 #ifdef LT_POST_PAIR
     float pl = float(Y & 1);
+    uint ns = g_sl >> 28u;
     vec3 sm0 = vec3(0.0), sm1 = vec3(0.0), sm2 = vec3(0.0), sm3 = vec3(0.0);
-    if (g_ns > 0) sm0 = bicubic_hist(g_q[0].x, g_q[0].y + pl);
-    if (g_ns > 1) sm1 = bicubic_hist(g_q[1].x, g_q[1].y + pl);
-    if (g_ns > 2) sm2 = bicubic_hist(g_q[2].x, g_q[2].y + pl);
-    if (g_ns > 3) sm3 = bicubic_hist(g_q[3].x, g_q[3].y + pl);
+    if (ns > 0u) sm0 = bicubic_hist(g_q[0].x, g_q[0].y + pl);
+    if (ns > 1u) sm1 = bicubic_hist(g_q[1].x, g_q[1].y + pl);
+    if (ns > 2u) sm2 = bicubic_hist(g_q[2].x, g_q[2].y + pl);
+    if (ns > 3u) sm3 = bicubic_hist(g_q[3].x, g_q[3].y + pl);
+    uint rsl = (Y & 1) == 0 ? g_sl : (g_sl >> 12u);
+    uint nl = (g_sl >> 24u) & 7u;
 #ifdef POST_DELTA
+    int k0 = int(rsl & 7u) - 1;
 #ifdef LT_DLT_PAIR
-    dacc = g_sl[0] == 0 ? g_d[Y & 1] : dcur;
+    dacc = k0 == 0 ? g_d[Y & 1] : dcur;
 #else
-    dacc = g_sl[0] == 0 ? dh_catrom(g_q[0].x, g_q[0].y + pl) : dcur;
+    dacc = k0 == 0 ? dh_catrom(g_q[0].x, g_q[0].y + pl) : dcur;
 #endif
 #endif
     precise vec3 accu = vec3(0.0);
     [[unroll]] for (int i = 0; i < 4; ++i) {
-        if (i >= g_nl) break;
-        int k = g_sl[i];
+        if (uint(i) >= nl) break;
+        int k = int((rsl >> uint(i * 3)) & 7u) - 1;
         vec3 smp = k < 0 ? net_h : k == 0 ? sm0 : k == 1 ? sm1 : k == 2 ? sm2 : sm3;
         precise float w = g_wc[i];
         if (i == 0) accu = w * smp;
@@ -665,11 +680,15 @@ void main() {
     Splat s0, s1;
     if (v0) splat_pair(X, fx, fy0, fy1, s0, s1);
 #ifdef LT_POST_PAIR
-    if (v0) pair_cands(X, Y0, fx, 0.5 * (fy0 + fy1));
+    // at the top and bottom edges the two rows' motions can leave the image apart: one candidate pass per row there
+    bool split_y = (fy0 < 0.0) || (fy1 >= float(pc.lr_size.y));
 #endif
     vec3 o1t = vec3(0.0), o1b = vec3(0.0);
     [[dont_unroll]] for (int p = 0; p < 2; ++p) {
         if (!(p == 0 ? v0 : v1)) continue;
+#ifdef LT_POST_PAIR
+        if (p == 0 || split_y) pair_cands(X, Y0, fx, p == 0 ? (split_y ? fy0 : 0.5 * (fy0 + fy1)) : fy1);
+#endif
         int Y = Y0 + p;
         vec3 o1, o2;
 #ifdef POST_DELTA

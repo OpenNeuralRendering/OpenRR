@@ -40,9 +40,11 @@ int network_mode_level(const std::string& value);
 // Ensure openrr-amd.ini exists in folder (writes default template if missing).
 void restore_ini(const std::string& folder);
 
-// Read openrr-amd.ini (cached by file timestamp; force reload via touch_config()).
+// Read openrr-amd.ini (cached by (mtime, size) and polled at most every 500 ms; force reload via touch_config()).
 Config load_config_file(const std::string& path);
 Config current_config();
 void touch_config();
+// Refresh cached config and (mtime, size) stamp after an internal UI save so self-writes never log an external reload.
+void notify_internal_save(const std::string& path);
 
 } // namespace openrr::pe

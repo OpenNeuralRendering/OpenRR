@@ -19,6 +19,11 @@
 #define WG_SYNC() controlBarrier(gl_ScopeWorkgroup, gl_ScopeWorkgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease)
 #endif
 #define SG_SYNC() controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease)
+#ifdef ONR_RADV
+#define SG_SYNC_RADV() SG_SYNC()
+#else
+#define SG_SYNC_RADV()   // not in the shipped ACO records
+#endif
 // a row tile is one subgroup (SPLIT 1) or two (SPLIT 2: then the whole workgroup syncs)
 #if SPLIT == 2
 #define RT_SYNC() WG_SYNC()
@@ -1843,6 +1848,10 @@ void main() {
             }
             precise float16_t ow = sk.w * omg;
             o.w = min(ow, 65504.0hf);
+#if DEC_HEAD
+            // dfn_out is 0 when the DFN image is not exported (as in onr_block_w1.glsl)
+            if (uint64_t(pc.dfn_out) != 0ul)
+#endif
             F16x4Buf(uint64_t(pc.dfn_out)).v[pi >> 2] = o;
 #if DEC_HEAD
             if (p.x < pc.out_w) {
@@ -1917,7 +1926,7 @@ void main() {
             float16_t sd = uint16BitsToFloat16(uint16_t(pc.s_dfn));
             f16vec4 im = F16x4Buf(uint64_t(pc.dfn_in)).v[pi];
             for (int c = 0; c < 3; ++c) {
-                precise float e = exp2(float(lds[pr + ln * 16u + uint(c)]) * uintBitsToFloat(0xbfb8aa3bu));
+                precise float e = exp2(SIG_IN(float(lds[pr + ln * 16u + uint(c)])) * uintBitsToFloat(0xbfb8aa3bu));
 #ifdef ENC_DFN_SIG_RCP
                 float16_t g = float16_t(SIG_RCP(e + 1.0));
 #else

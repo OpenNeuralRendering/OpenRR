@@ -4,7 +4,7 @@
 // count. out[i] = k * i + mid[i % 57] + last + 65536 * groups.
 // mid[] is read at constant indices and the invocation's word picked by a select: RADV (Mesa 26.2, RX 9070 XT) gave
 // mid[0] for mid[i % 57] read at a per-invocation index (element 1: 0x05040003 for 0x050403eb). Same values on every
-// driver; gpu/shaders-aco keeps the indexed read (its offline records are keyed by the SPIR-V).
+// driver.
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #include "onr_common.glsl"

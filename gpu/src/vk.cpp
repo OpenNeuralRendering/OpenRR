@@ -1757,10 +1757,11 @@ Kernel Device::load(const std::string& path, uint32_t subgroup) {
             spv_ptr = hardened_spv.data();
             spv_bytes_len = hardened_spv.size() * sizeof(uint32_t);
         }
+        if (radv_aco_set_ && !llpc_loads_) subgroup = radv_aco_set_wave(stem);
         k.aco = true;
         log_compiler("compiler=ACO backend=vulkan-radv precision=" +
                      std::string(is_radv_native_precision_stem(stem) ? "native" : "global") +
-                     " nocontract_added=" + std::to_string(added_nc));
+                     " nocontract_added=" + std::to_string(added_nc) + (subgroup ? " wave=" + std::to_string(subgroup) : ""));
     } else {
         log_compiler("compiler=LLPC backend=vulkan");
     }
@@ -2256,6 +2257,20 @@ void Device::set_view(uint32_t index, VkImageView view, VkImageLayout layout) {
     w.descriptorType = index < 16 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     w.pImageInfo = &ii;
     vkUpdateDescriptorSets(dev_, 1, &w, 0, nullptr);
+}
+
+VkImageView Device::recording_view(VkImage img, VkFormat fmt, VkImageAspectFlags aspect, uint32_t mip, uint32_t layer, VkImageUsageFlags usage) {
+    VkImageViewUsageCreateInfo ui{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+    ui.usage = usage;
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, &ui};
+    vi.image = img;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = fmt;
+    vi.subresourceRange = {aspect, mip, 1, layer, 1};
+    Grave g;
+    if (!current_serial_ || vkCreateImageView(dev_, &vi, nullptr, &g.view) != VK_SUCCESS) return VK_NULL_HANDLE;
+    bury(g);
+    return g.view;
 }
 
 bool Device::calibrate(uint64_t& gpu, uint64_t& qpc) const {

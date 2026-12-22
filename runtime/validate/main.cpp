@@ -369,6 +369,13 @@ int wmain(int argc, wchar_t** argv) {
         }
         for (auto& g : gs)
             if (!g.up) g.up = g.f;
+        // ONR_VALIDATE_TYPELESS=1: the guides and the output as typeless textures (the same hashes)
+        const bool typeless = !re9 && getenv("ONR_VALIDATE_TYPELESS");
+        if (typeless)
+            for (auto& g : gs)
+                g.f = g.f == DXGI_FORMAT_R16G16B16A16_FLOAT ? DXGI_FORMAT_R16G16B16A16_TYPELESS : g.f == DXGI_FORMAT_R8G8B8A8_UNORM ? DXGI_FORMAT_R8G8B8A8_TYPELESS
+                      : g.f == DXGI_FORMAT_R16_FLOAT        ? DXGI_FORMAT_R16_TYPELESS : g.f == DXGI_FORMAT_R32_FLOAT        ? DXGI_FORMAT_R32_TYPELESS
+                                                                                                                         : DXGI_FORMAT_R16G16_TYPELESS;
         // RE9's output: R9G9B9E5 with a UAV when the GPU takes one (the game's has render target and UAV flags)
         D3D12_FEATURE_DATA_FORMAT_SUPPORT e5{DXGI_FORMAT_R9G9B9E5_SHAREDEXP};
         const bool e5_uav = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &e5, sizeof e5)) &&
@@ -377,7 +384,15 @@ int wmain(int argc, wchar_t** argv) {
         Tex tex[8];
         for (int i = 0; i < 8; ++i) tex[i] = make_tex(RW, RH, gs[i].f, gs[i].bpp, gs[i].fl, SRV);
         Tex out = re9 == 1 ? make_tex(OW, OH, DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 4, e5_uav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE, out_state)
-                           : make_tex(OW, OH, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                           : make_tex(OW, OH, typeless ? DXGI_FORMAT_R16G16B16A16_TYPELESS : DXGI_FORMAT_R16G16B16A16_FLOAT, 8, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        // ONR_VALIDATE_RETEX=1: the guides and the output released and made again before every frame, the GPU done with them
+        // (the same hashes: the driver gives handles and memory back for other textures)
+        auto retex = [&] {
+            for (Tex* t : {&tex[0], &tex[1], &tex[2], &tex[3], &tex[4], &tex[5], &tex[6], &tex[7], &out}) t->res->Release();
+            out = make_tex(OW, OH, out.fmt, out.bpp, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, out_state);
+            for (int i = 7; i >= 0; --i) tex[i] = make_tex(RW, RH, gs[i].f, gs[i].bpp, gs[i].fl, SRV);
+        };
         if (re9) {
             D3D12_RESOURCE_DESC dd = tex[5].res->GetDesc();
             D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
@@ -456,17 +471,18 @@ int wmain(int argc, wchar_t** argv) {
             api.GetLastError(err, sizeof err);
             throw std::runtime_error(std::string("Create: ") + err);
         }
-        // ONR_VALIDATE_CFMT / ONR_VALIDATE_DFMT / ONR_VALIDATE_MVFMT=<DXGI format>: colour / depth / motion vectors in a
-        // format the runtime does not read (89, R10G10B10_XR_BIAS_A2, for example); the first Record must refuse the frame
+        // ONR_VALIDATE_CFMT / ONR_VALIDATE_DFMT / ONR_VALIDATE_MVFMT / ONR_VALIDATE_AFMT / ONR_VALIDATE_NFMT=<DXGI format>:
+        // colour / depth / motion vectors / diffuse albedo / normals in a format the runtime does not read (89, R10G10B10_XR_BIAS_A2, for example); the first Record must refuse the frame
         // with ONR_RR_UNSUPPORTED and no job. Nothing is uploaded or submitted.
-        if (const char* fe[3] = {getenv("ONR_VALIDATE_CFMT"), getenv("ONR_VALIDATE_DFMT"), getenv("ONR_VALIDATE_MVFMT")}; fe[0] || fe[1] || fe[2]) {
+        if (const char* fe[5] = {getenv("ONR_VALIDATE_CFMT"), getenv("ONR_VALIDATE_DFMT"), getenv("ONR_VALIDATE_MVFMT"), getenv("ONR_VALIDATE_AFMT"),
+                                getenv("ONR_VALIDATE_NFMT")}; fe[0] || fe[1] || fe[2] || fe[3] || fe[4]) {
             OnrRrFrame fr{};
             fr.size = sizeof fr;
             fr.render_width = RW, fr.render_height = RH;
-            OnrRrTexture* t[3] = {&fr.color, &fr.depth, &fr.motion};
-            const int slot[3] = {0, 5, 6};
-            Tex odd[3]{};
-            for (int i = 0; i < 3; ++i) {
+            OnrRrTexture* t[5] = {&fr.color, &fr.depth, &fr.motion, &fr.diffuse_albedo, &fr.normals};
+            const int slot[5] = {0, 5, 6, 1, 3};
+            Tex odd[5]{};
+            for (int i = 0; i < 5; ++i) {
                 if (fe[i]) odd[i] = make_tex(RW, RH, DXGI_FORMAT(atoi(fe[i])), 4, D3D12_RESOURCE_FLAG_NONE, SRV);
                 *t[i] = OnrRrTexture{fe[i] ? odd[i].res : tex[slot[i]].res, uint32_t(SRV), 0, 0};
             }
@@ -477,8 +493,8 @@ int wmain(int argc, wchar_t** argv) {
             const int32_t rc = now == ONR_RR_BACKEND_D3D12 ? a4.Record(ctx, &fr, cl[0], 0, nullptr, &job) : api.RecordInputs(ctx, &fr, cl[0], &job);
             api.GetLastError(err, sizeof err);
             const bool ok = rc == ONR_RR_UNSUPPORTED && !job && strstr(err, "which is not read");
-            printf("format refusal (colour %s, depth %s, motion vectors %s; %s): rc %d, %s -> %s\n", fe[0] ? fe[0] : "-", fe[1] ? fe[1] : "-",
-                   fe[2] ? fe[2] : "-", now == ONR_RR_BACKEND_D3D12 ? "Record" : "RecordInputs", rc, err, ok ? "OK" : "FAIL");
+            printf("format refusal (colour %s, depth %s, motion vectors %s, diffuse albedo %s, normals %s; %s): rc %d, %s -> %s\n", fe[0] ? fe[0] : "-", fe[1] ? fe[1] : "-",
+                   fe[2] ? fe[2] : "-", fe[3] ? fe[3] : "-", fe[4] ? fe[4] : "-", now == ONR_RR_BACKEND_D3D12 ? "Record" : "RecordInputs", rc, err, ok ? "OK" : "FAIL");
             for (auto& o : odd)
                 if (o.res) o.res->Release();
             api.Destroy(ctx);
@@ -488,6 +504,8 @@ int wmain(int argc, wchar_t** argv) {
         auto set_fast = reinterpret_cast<int32_t (*)(void*, int32_t)>(GetProcAddress(dll, "OnrRrSetFastMode"));
         auto get_fast = reinterpret_cast<int32_t (*)(void*)>(GetProcAddress(dll, "OnrRrGetFastMode"));
         if (getenv("ONR_VALIDATE_FAST") && set_fast) set_fast(ctx, atoi(getenv("ONR_VALIDATE_FAST")) == 2 ? 2 : 1);
+        // ONR_VALIDATE_FP8=1: the default set's FP8 kernels in the fast mode (OnrRrSetFp8)
+        if (auto fp8 = reinterpret_cast<int32_t (*)(void*, int32_t)>(GetProcAddress(dll, "OnrRrSetFp8")); fp8 && getenv("ONR_VALIDATE_FP8")) fp8(ctx, 1);
         // ONR_VALIDATE_IDLE=1: a second context that never records, so two networks live in the process
         void* idle = nullptr;
         if (getenv("ONR_VALIDATE_IDLE")) {
@@ -838,6 +856,7 @@ int wmain(int argc, wchar_t** argv) {
         uint32_t main_logged = 0;
         auto run_frame = [&](int f, bool upload_guides = true) {
             // guides into the textures
+            if (upload_guides && !re9 && getenv("ONR_VALIDATE_RETEX")) retex();
             reset_pair(al[0], cl[0]);
             for (int i = 0; i < 8 && upload_guides; ++i) {
                 wchar_t p[MAX_PATH];
@@ -988,6 +1007,8 @@ int wmain(int argc, wchar_t** argv) {
             // ONR_VALIDATE_DM_INVERT=1: the mask read as 1 - mask (the host's diagnostic switch)
             if (getenv("ONR_VALIDATE_DM_INVERT")) fr.flags |= ONR_RR_FRAME_DM_INVERT;
             if (getenv("ONR_VALIDATE_DM_CLAMP")) fr.flags |= ONR_RR_FRAME_DM_CLAMP;
+            if (getenv("ONR_VALIDATE_SSS_CLAMP")) fr.flags |= ONR_RR_FRAME_SSS_CLAMP;
+            if (getenv("ONR_VALIDATE_SSS_POS")) fr.flags |= ONR_RR_FRAME_SSS_POSITIVE;
             // ONR_VALIDATE_DM_SCALE=s: the host's mask scale (with DM_SHIFT=12, s = 1/4096 must give the plain mask)
             if (getenv("ONR_VALIDATE_DM_SCALE")) fr.disocclusion_mask_scale = float(atof(getenv("ONR_VALIDATE_DM_SCALE")));
             if (dm_shift && fr.disocclusion_mask.resource) fr.disocclusion_mask.resource = dmt.res;
@@ -1295,7 +1316,20 @@ int wmain(int argc, wchar_t** argv) {
             const char* ldc = ld ? strrchr(ld, ',') : nullptr;
             const int ldn = ldc ? atoi(ldc + 1) : 0;
             record_cpu = 0, record_n = 0;
+            // ONR_VALIDATE_RECREATE=k: every k loop frames the feature destroyed, its last frame just run, and made again
+            const int recreate = getenv("ONR_VALIDATE_RECREATE") ? atoi(getenv("ONR_VALIDATE_RECREATE")) : 0;
             for (int i = 0, n = atoi(lp); i < n; ++i) {
+                if (recreate && i && i % recreate == 0) {
+                    api.Destroy(ctx);
+                    if (api.Create(&ci, &ctx)) throw std::runtime_error("Create (again) failed");
+                    const int want = getenv("ONR_VALIDATE_FAST") ? atoi(getenv("ONR_VALIDATE_FAST")) : 0;
+                    if (set_fast) set_fast(ctx, want);
+                    for (int w = 0; w < 6000; ++w) {
+                        run_frame(0);
+                        api.GetInfo(ctx, &info);
+                        if (info.state == ONR_RR_STATE_READY && info.frames && (!want || !get_fast || get_fast(ctx) != 2)) break;
+                    }
+                }
                 if (cycle) run_frame(i % nframes);
                 else run_frame(nframes - 1, false);
                 if (ldn && (i + 1) % ldn == 0) {

@@ -1239,16 +1239,19 @@ std::mutex g_rt_mutex;
 OnrRrApi5 g_api5{};
 OnrRrApi4& g_api4 = g_api5.v4;
 OnrRrApi& g_api = g_api5.v4.v3.v2.v1;
-bool g_api_ready = false;
+std::atomic<bool> g_api_ready{false};
 
 std::vector<std::wstring> g_ngx_search_paths;
 std::wstring g_dlssd_path;
 std::string g_blocked_reason;
 
 bool ensure_api() {
-    if (g_api_ready) return true;
+    if (g_api_ready.load(std::memory_order_acquire)) return true;
+    static std::mutex api_init_mutex;
+    std::lock_guard lock(api_init_mutex);
+    if (g_api_ready.load(std::memory_order_relaxed)) return true;
     if (OnrRrGetApi(ONR_RR_ABI_VERSION_5, &g_api) == ONR_RR_OK && g_api.Check && g_api.Create && g_api.Destroy) {
-        g_api_ready = true;
+        g_api_ready.store(true, std::memory_order_release);
         return true;
     }
     return false;
@@ -1321,7 +1324,7 @@ std::wstring find_dlssd_locked(const char** out_source) {
         for (int up = 0; up < 2; ++up) {
             for (auto it = std::filesystem::recursive_directory_iterator(
                      root, std::filesystem::directory_options::skip_permission_denied, ec);
-                 !ec && it != std::filesystem::recursive_directory_iterator(); ++it) {
+                 !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
                 if (it.depth() > 3) {
                     it.disable_recursion_pending();
                     continue;
@@ -1715,13 +1718,14 @@ NgxResult RR_NGX_MSABI hk_dlssd_optimal_settings(NgxParams* InParams) {
     InParams->Set(ngxkey::dynMinH, minH);
     InParams->Set(ngxkey::dynMaxW, Width);
     InParams->Set(ngxkey::dynMaxH, Height);
-    InParams->Set(ngxkey::sizeInBytes, Width * Height * 31u);
+    const unsigned long long size_in_bytes = 31ULL * Width * Height;
+    InParams->Set(ngxkey::sizeInBytes, size_in_bytes);
     InParams->Set(ngxkey::dlssMode, static_cast<int>(kNgxDlssModeDlssDlisp));
 
     InParams->Set(ngxkey::shortScale, scale);
     InParams->Set(ngxkey::shortOutWidth, OutWidth);
     InParams->Set(ngxkey::shortOutHeight, OutHeight);
-    InParams->Set(ngxkey::shortSizeInBytes, Width * Height * 31u);
+    InParams->Set(ngxkey::shortSizeInBytes, size_in_bytes);
     InParams->Set(ngxkey::shortDlssMode, static_cast<int>(kNgxDlssModeDlssDlisp));
     return kNgxOk;
 }
@@ -1731,7 +1735,7 @@ NgxResult RR_NGX_MSABI hk_dlssd_get_stats(NgxParams* InParams) {
     unsigned int Width = 1920, Height = 1080;
     InParams->Get(ngxkey::width, &Width);
     InParams->Get(ngxkey::height, &Height);
-    InParams->Set(ngxkey::sizeInBytes, Width * Height * 31u);
+    InParams->Set(ngxkey::sizeInBytes, 31ULL * Width * Height);
     return kNgxOk;
 }
 
@@ -2728,7 +2732,7 @@ NgxResult create_d3d12_rr(ID3D12GraphicsCommandList* cmd, NgxFeature feature,
         onr::set_capture_config(cap_cfg);
         if (cap_cfg.enabled) {
             const std::string resolved = onr::resolve_capture_dir(cap_cfg.dir);
-            log("[openrr] [Debug] diagnostic capture armed (hotkey=Ctrl+Shift+F9, dir=%s, frames=%d, ref=%d)",
+            log("[openrr] [Debug] diagnostic capture armed (hotkey=Pause or ONR_RR_CAPTURE_KEY, dir=%s, frames=%d, ref=%d)",
                 resolved.c_str(), cap_cfg.frames, cap_cfg.ref_mode);
         }
     }
@@ -2875,7 +2879,11 @@ NgxResult evaluate_vkd3d_interop_rr(ID3D12GraphicsCommandList* cmd, NgxParams* p
     ID3D12GraphicsCommandList* interop_cmd = native_cmd.p ? native_cmd.p : cmd;
     openrr::pe::vkd3d::ScopedCmdInterop cmd_scope(session, interop_cmd);
     if (!cmd_scope.vk_cmd) {
-        log("[openrr] vkd3d-proton: failed to obtain VkCommandBuffer for command list %p", static_cast<void*>(interop_cmd));
+        const uint64_t skip_n = ++g_d3d_skipped_frames;
+        if (skip_n == 1 || (skip_n & (skip_n - 1)) == 0) {
+            log("[openrr] vkd3d-proton: BeginVkCommandBufferInterop failed (count=%llu)",
+                static_cast<unsigned long long>(skip_n));
+        }
         return kNgxFail;
     }
 
@@ -2887,7 +2895,7 @@ NgxResult evaluate_vkd3d_interop_rr(ID3D12GraphicsCommandList* cmd, NgxParams* p
     if (rc == ONR_RR_BUSY) {
         const uint64_t skip_n = ++g_d3d_skipped_frames;
         if (skip_n == 1 || (skip_n & (skip_n - 1)) == 0) {
-            log("[openrr] vkd3d-proton: all 64 recording slots in flight; skipping frame (count=%llu)",
+            log("[openrr] vkd3d-proton: all recording slots in flight; skipping frame (count=%llu)",
                 static_cast<unsigned long long>(skip_n));
         }
         return kNgxOk;
@@ -3377,7 +3385,7 @@ NgxResult create_vk_rr_feature(VkDevice dev, const RrCreateParams& create, NgxHa
         onr::set_capture_config(cap_cfg);
         if (cap_cfg.enabled) {
             const std::string resolved = onr::resolve_capture_dir(cap_cfg.dir);
-            log("[openrr] [Debug] diagnostic capture armed (hotkey=Ctrl+Shift+F9, dir=%s, frames=%d, ref=%d)",
+            log("[openrr] [Debug] diagnostic capture armed (hotkey=Pause or ONR_RR_CAPTURE_KEY, dir=%s, frames=%d, ref=%d)",
                 resolved.c_str(), cap_cfg.frames, cap_cfg.ref_mode);
         }
     }
@@ -3498,7 +3506,7 @@ NgxResult evaluate_vk_rr(VkCommandBuffer cmd, const NgxHandle* handle, NgxParams
     if (rc == ONR_RR_BUSY) {
         const uint64_t skip_n = ++g_vk_skipped_frames;
         if (skip_n == 1 || (skip_n & (skip_n - 1)) == 0) {
-            log("[openrr] Vulkan: all 64 recording slots in flight; skipping this frame (output not written, count=%llu)",
+            log("[openrr] Vulkan: all recording slots in flight; skipping this frame (output not written, count=%llu)",
                 static_cast<unsigned long long>(skip_n));
         }
         return kNgxOk;
@@ -4200,6 +4208,8 @@ HMODULE active_vk_module() {
 void hook_device_creation() {
     HMODULE m = active_vk_module();
     if (!m) return;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                            reinterpret_cast<LPCWSTR>(m), &m)) return;
     if (g_vk_dev_hooks_done.exchange(true, std::memory_order_acq_rel)) return;
     int exp_idx = 0;
     auto try_hk = [&](const char* name, void* detour, void** orig, bool track_export = false) {
@@ -4392,6 +4402,11 @@ bool host_runs_openrr(HMODULE host) {
 
 void initialize_asi_from(void* caller) {
     std::call_once(g_asi_init_once, [caller] {
+        HMODULE self = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                                reinterpret_cast<LPCWSTR>(&initialize_asi_from), &self))
+            throw std::runtime_error("could not pin openrr-amd.asi");
+
         HMODULE opti = nullptr;
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCWSTR>(caller), &opti);
@@ -4477,15 +4492,16 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved) {
     } else if (reason == DLL_PROCESS_DETACH && reserved) {
         g_exiting = true;
         openrr::pe::opti_plugin::flush_pending_font();
-        if (g_asi_initialized.load(std::memory_order_relaxed))
-            log("[openrr] process is ending (ExitProcess)");
         openrr::pe::remove_crash_watch();
         if (std::unique_lock<std::mutex> lock(g_ctx_mutex, std::try_to_lock); lock.owns_lock()) {
             for (auto& [id, sess] : g_vkd3d_sessions) if (sess) sess->abandon();
             for (auto& [id, ctx] : g_d3d12_rr) (void)ctx.release();
             for (auto& [id, ctx] : g_vk_rr) (void)ctx.release();
         }
-        openrr::pe::flush_log();
+        if (g_asi_initialized.load(std::memory_order_relaxed))
+            openrr::pe::try_log("[openrr] process is ending (ExitProcess)");
+        else
+            openrr::pe::try_flush_log();
     } else if (reason == DLL_PROCESS_DETACH) {
         unregister_dll_notification();
         openrr::pe::remove_crash_watch();

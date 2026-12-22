@@ -6938,8 +6938,32 @@ static int test_debug_capture_config() {
     {
         std::ifstream f(ini_path, std::ios::binary);
         const std::string text((std::istreambuf_iterator<char>(f)), {});
-        if (text.find("Ctrl + Shift + F9") == std::string::npos || text.find(";[Debug]") == std::string::npos) {
-            std::fprintf(stderr, "FAIL: default INI missing commented [Debug] hotkey guide\n");
+        if (text.find("Ctrl + Shift + F9") == std::string::npos || text.find(";[Debug]") == std::string::npos ||
+            text.find("\nLanguage =\n") == std::string::npos) {
+            std::fprintf(stderr, "FAIL: default INI missing commented [Debug] hotkey guide or uncommented Language =\n");
+            std::filesystem::remove_all(dir, ec);
+            return 1;
+        }
+    }
+    {
+        openrr::ini_edit::Ini def_ini(openrr::u8::path(ini_path));
+        if (def_ini.refresh() != openrr::ini_edit::Ini::Refresh::Ready) {
+            std::fprintf(stderr, "FAIL: could not refresh restored default INI\n");
+            std::filesystem::remove_all(dir, ec);
+            return 1;
+        }
+        def_ini.set("OpenRR", "Language", "zh-CN");
+        if (!def_ini.save(false)) {
+            std::fprintf(stderr, "FAIL: could not save Language on restored default INI\n");
+            std::filesystem::remove_all(dir, ec);
+            return 1;
+        }
+        std::ifstream f(ini_path, std::ios::binary);
+        const std::string updated((std::istreambuf_iterator<char>(f)), {});
+        const size_t lang_pos = updated.find("\nLanguage = zh-CN\n");
+        const size_t dbg_pos = updated.find(";[Debug]");
+        if (lang_pos == std::string::npos || dbg_pos == std::string::npos || !(lang_pos < dbg_pos)) {
+            std::fprintf(stderr, "FAIL: Language update on restored default INI did not stay in [OpenRR] before ;[Debug]\n");
             std::filesystem::remove_all(dir, ec);
             return 1;
         }

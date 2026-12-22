@@ -26,6 +26,12 @@ template <class T> T* chain_find(const void* p, VkStructureType s) {
     return nullptr;
 }
 
+// VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT (headers 1.4.359 on, newer than the table): sType, pNext and
+// five VkBool32. OptiScaler puts it in front of the game's chain on drivers that offer the extension.
+size_t chain_struct_size(VkStructureType s) {
+    return s == static_cast<VkStructureType>(1000659000) ? 40 : pnext_struct_size(s);
+}
+
 struct ChainAugmentError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
@@ -69,7 +75,7 @@ struct Setup {
         VkBaseOutStructure* prev = nullptr;
         void* new_head = nullptr;
         for (const auto* b = static_cast<const VkBaseInStructure*>(head); b; b = b->pNext) {
-            const size_t sz = pnext_struct_size(b->sType);
+            const size_t sz = chain_struct_size(b->sType);
             if (sz < sizeof(VkBaseOutStructure)) {
                 // Attach unknown tail read-only; never write to caller structs beyond this point.
                 saw_unknown = true;

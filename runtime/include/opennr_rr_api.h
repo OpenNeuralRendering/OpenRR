@@ -40,8 +40,8 @@
 // through RecordInputs / Enqueue / RecordOutput as before; with D3D12 those return ONR_RR_UNSUPPORTED.
 // Under Proton (the game's ID3D12Device is vkd3d-proton's, ID3D12DXVKInteropDevice1) Create picks vkd3d-proton's own
 // VkDevice whatever the backend choice: GetBackend says D3D12 and the host records through Record as above (the kernels
-// go into the game's list as Vulkan commands through vkd3d-proton's interop). No hop there: Record leaves image.buffer
-// and *job null, so RecordPost is never needed.
+// go into the game's list as Vulkan commands through vkd3d-proton's interop). The hop works there as well: image.buffer
+// is a D3D12 buffer of vkd3d-proton's and RecordPost goes into the second list through the same interop.
 //
 // ABI 5 (OnrRrGetApi(5, &api5.v4.v3.v2.v1), OnrRrApi5) adds the Vulkan host backend, for Vulkan games: the kernels run
 // on the game's own VkDevice and are recorded into the game's command buffer at the evaluate point, as on D3D12.
@@ -70,8 +70,8 @@ extern "C" {
 #define ONR_RR_ABI_VERSION_4 4
 #define ONR_RR_ABI_VERSION_5 5
 
-#define ONR_RR_RUNTIME_VERSION "0.2.0"
-#define ONR_RR_RUNTIME_VERSION_RC 0, 2, 0, 0
+#define ONR_RR_RUNTIME_VERSION "0.2.1"
+#define ONR_RR_RUNTIME_VERSION_RC 0, 2, 1, 0
 
 enum OnrRrResult {
     ONR_RR_OK = 0,
@@ -126,6 +126,8 @@ enum OnrRrFrameFlags {
     ONR_RR_FRAME_DM_INVERT = 1u << 6,      // diagnostic: the disocclusion mask goes in as 1 - mask (NGX takes it as is)
     ONR_RR_FRAME_DM_CLAMP = 1u << 7,       // the disocclusion mask (after the scale and DM_INVERT) is clamped to 0..1
                                            // (NGX takes it as is)
+    ONR_RR_FRAME_SSS_CLAMP = 1u << 8,      // diagnostic: the SSS guide is clamped to 0..1 (NGX takes it as is)
+    ONR_RR_FRAME_SSS_POSITIVE = 1u << 9,   // diagnostic: the SSS guide goes in as max(x, 0) (NGX takes it as is)
 };
 
 // A texture of the frame: null resource = absent. state = the D3D12_RESOURCE_STATES it is in when the frame is

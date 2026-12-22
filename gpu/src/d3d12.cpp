@@ -5,6 +5,8 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <dxgi1_6.h>
+#include <winternl.h>
+#include <d3dkmthk.h>
 
 #include "opennr_rr/d3d12.hpp"
 #include "rr_pal_binary.hpp"
@@ -331,6 +333,10 @@ void query_list_allocator(ID3D12GraphicsCommandList* cl, ID3D12CommandAllocator*
     out_alloc = nullptr;
     out_alloc_epoch = 0;
     if (!cl) return;
+    // A host that tracks nothing has nothing to look up, and the unwrap below is not free of effects: OptiScaler's
+    // split proxy passes ReShade's unwrap query on to ReShade's list under it and, as that hands out the native list,
+    // refuses to split from then on (no mochizuki on the denoised image with ReShade loaded by OptiScaler).
+    if (!g_d3d_tracked) return;
     auto lookup_locked = [&](ID3D12GraphicsCommandList* key) -> bool {
         auto it = g_list_to_alloc.find(key);
         if (it == g_list_to_alloc.end() || !it->second) return false;
@@ -434,7 +440,7 @@ void d3d12_note_allocator_released(ID3D12CommandAllocator* alloc) {
 bool d3d12_host_tracked() { return g_d3d_tracked; }
 
 D3dDevice::~D3dDevice() {
-    if (q_ && fence_) wait_own();
+    if (q_ && fence_ && (stuck_ || !wait_own())) return;   // our queue still holds work: everything it may read stays
     reap(true);
     if (clear_range_.pso) static_cast<ID3D12PipelineState*>(clear_range_.pso)->Release();
     if (qrb_ && done_map_) qrb_->Unmap(0, nullptr);
@@ -487,8 +493,21 @@ bool D3dDevice::init(ID3D12Device* dev, Device* compiler, const std::wstring& ca
             }
             fac->Release();
         }
-        driver_key_ = compiler_->info().name + "|" + std::to_string(compiler_->info().driver_version) + "|" + compiler_->info().driver_info + "|" +
-                      std::to_string(umd_ver.QuadPart) + "|patch 2";
+        // the adapter's PCI ids from the kernel driver (D3DKMT, by LUID: an iGPU and a dGPU on one AMD driver never share
+        // a folder, and OptiScaler's spoofing does not reach it); without D3DKMT the Vulkan compiler's name as before
+        char ids[40] = {};
+        D3DKMT_OPENADAPTERFROMLUID open{};
+        open.AdapterLuid = dev_->GetAdapterLuid();
+        if (D3DKMTOpenAdapterFromLuid(&open) == 0) {
+            D3DKMT_QUERY_DEVICE_IDS di{};
+            D3DKMT_QUERYADAPTERINFO q{open.hAdapter, KMTQAITYPE_PHYSICALADAPTERDEVICEIDS, &di, sizeof di};
+            if (D3DKMTQueryAdapterInfo(&q) == 0 && di.DeviceIds.VendorID)
+                snprintf(ids, sizeof ids, "pci %04x:%04x:%02x", di.DeviceIds.VendorID, di.DeviceIds.DeviceID, di.DeviceIds.RevisionID);
+            D3DKMT_CLOSEADAPTER close{open.hAdapter};
+            D3DKMTCloseAdapter(&close);
+        }
+        driver_key_ = (ids[0] ? std::string(ids) : compiler_->info().name) + "|" + std::to_string(compiler_->info().driver_version) + "|" +
+                      compiler_->info().driver_info + "|" + std::to_string(umd_ver.QuadPart) + "|patch 2";
         if (!cache_dir.empty()) cache_ = cache_dir + L"\\elf-" + std::filesystem::path(hex(fnv(driver_key_.data(), driver_key_.size()))).wstring();
 
         std::string rs_err;
@@ -535,15 +554,17 @@ bool D3dDevice::init(ID3D12Device* dev, Device* compiler, const std::wstring& ca
     }
 }
 
-void D3dDevice::wait_own() {
-    if (fence_->GetCompletedValue() >= fv_) return;
+bool D3dDevice::wait_own() {
+    if (fence_->GetCompletedValue() >= fv_) return true;
     HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     fence_->SetEventOnCompletion(fv_, ev);
     WaitForSingleObject(ev, 10000);
     CloseHandle(ev);
+    return fence_->GetCompletedValue() >= fv_;
 }
 
 void D3dDevice::begin_own() {
+    if (stuck_) throw std::runtime_error("our own D3D12 queue did not finish its last list");
     own_m_.lock();
     check(ca_->Reset(), "CommandAllocator::Reset");
     check(own_->Reset(ca_, nullptr), "CommandList::Reset");
@@ -559,11 +580,13 @@ void D3dDevice::submit_own() {
         q_->ExecuteCommandLists(1, &l);
         hr = q_->Signal(fence_, ++fv_);
         slots_[s].own_fv = fv_;
-        if (SUCCEEDED(hr)) wait_own();
+        if (SUCCEEDED(hr)) stuck_ = !wait_own();
     }
     own_m_.unlock();
     check(hr, "own list");
     check(dev_->GetDeviceRemovedReason(), "the D3D12 device was removed");
+    // the allocator and whatever the list reads are still the GPU's: no Reset, no Release from here on
+    if (stuck_) throw std::runtime_error("our own D3D12 queue did not finish a list in 10 s");
 }
 
 bool D3dDevice::slot_retired(SlotState& s, uint32_t) {
@@ -669,7 +692,7 @@ void D3dDevice::bury(IUnknown* u) {
     grave_.push_back(std::move(g));
 }
 
-uint64_t D3dDevice::bind(ID3D12GraphicsCommandList* cl, uint32_t slot) {
+uint64_t D3dDevice::bind(ID3D12GraphicsCommandList* cl, uint32_t slot) try {
     current_serial_ = ++binds_;
     reap(false);
     // Keep the caller's command list pointer instead of unwrapping ReShade/wrapper proxies so upstream
@@ -777,6 +800,11 @@ uint64_t D3dDevice::bind(ID3D12GraphicsCommandList* cl, uint32_t slot) {
     dirty_ = false;
     cl_->SetComputeRootSignature(rs_);
     return current_serial_;
+} catch (...) {
+    // the caller's list must not stay bound when the bind fails
+    current_serial_ = 0;
+    cl_ = nullptr;
+    throw;
 }
 
 void D3dDevice::unbind() {
@@ -971,7 +999,7 @@ void D3dDevice::upload(const Buffer& b, const void* src, VkDeviceSize size, VkDe
     try {
         submit_own();
     } catch (...) {
-        up->Release();
+        if (!stuck_) up->Release();
         throw;
     }
     up->Release();
@@ -989,7 +1017,7 @@ void D3dDevice::download(const Buffer& b, void* dst, VkDeviceSize size, VkDevice
     try {
         submit_own();
     } catch (...) {
-        rb->Release();
+        if (!stuck_) rb->Release();
         throw;
     }
     void* p = nullptr;
@@ -1011,6 +1039,7 @@ void D3dDevice::end_batch() {
     batch_ = false;
     if (!batch_dirty_) {
         unbind();
+        slots_[kOwnSlot].serial = 0;   // nothing submitted: the own slot has no fence value to retire on
         own_->Close();
         own_m_.unlock();
         return;
@@ -1032,6 +1061,7 @@ void D3dDevice::fill(const Buffer& b, uint32_t value) {
             fill(b, 0, b.size, value);
         } catch (...) {
             unbind();
+            slots_[kOwnSlot].serial = 0;
             own_->Close();
             own_m_.unlock();
             throw;
@@ -1261,6 +1291,12 @@ Kernel D3dDevice::load(const std::string& spv_path, uint32_t subgroup) {
             if (stem == "clear_range" && !clear_range_.pso) { pso->AddRef(); clear_range_ = k; }
             return k;
         } catch (const std::exception& e) {
+            // a lost device fails the driver's import too: not a record problem
+            if (const HRESULT removed = dev_->GetDeviceRemovedReason(); FAILED(removed)) {
+                char hr[16];
+                snprintf(hr, sizeof hr, "0x%08x", unsigned(removed));
+                throw std::runtime_error(stem + ": the D3D12 device was removed (" + hr + ") while the kernel loaded (" + e.what() + ")");
+            }
             throw std::runtime_error(stem + ": required ACO: " + e.what());
         }
     } else log_compiler("compiler=LLPC");

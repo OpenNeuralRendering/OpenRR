@@ -190,12 +190,14 @@ private:
     template <size_t Slot>
     OPENRR_NVAPI_NOINLINE static int OPENRR_NVAPI_MSABI gpu_info_wrapper_slot(const void* physical_gpu,
                                                                               void* gpu_info) {
-        uint32_t saved_ver = 0;
-        if (gpu_info) std::memcpy(&saved_ver, gpu_info, sizeof(saved_ver));
-
         QueryInterfaceHooks* self = s_self_.load(std::memory_order_acquire);
         PFN_NvApiGpuGetGpuInfo underlying =
             self ? self->slots_[Slot].underlying_get_gpu_info.load(std::memory_order_acquire) : nullptr;
+        CanProvideFn cp = self ? self->can_provide_.load(std::memory_order_acquire) : nullptr;
+        if (!cp || !cp()) return underlying ? underlying(physical_gpu, gpu_info) : kStatusNoImplementation;
+
+        uint32_t saved_ver = 0;
+        if (gpu_info) std::memcpy(&saved_ver, gpu_info, sizeof(saved_ver));
         if (underlying != nullptr) {
             const int st = underlying(physical_gpu, gpu_info);
             if (st == kStatusOk) {
@@ -220,9 +222,6 @@ private:
     }
 
     OPENRR_NVAPI_NOINLINE void* wrap_get_gpu_info(size_t slot, void* underlying) {
-        CanProvideFn cp = can_provide_.load(std::memory_order_acquire);
-        if (!cp || !cp()) return underlying;
-
         static constexpr auto wrappers = make_wrappers(std::make_index_sequence<MaxSlots>{});
         void* wrapper = reinterpret_cast<void*>(wrappers[slot]);
         if (underlying == wrapper) return wrapper;

@@ -382,8 +382,9 @@ void main() {
     if (gid >= uint(W * pc.pad.y)) return;
     ivec2 X = ivec2(int(gid) % W, int(gid) / W);
     float expo = pc.expo.v[0];
-    // DFN image: exposed colour, NaN -> 0, at most 65504; padded rows mirror at the image height
-    ivec2 S = ivec2(X.x < pc.size.x ? X.x : 2 * pc.size.x - 2 - X.x, X.y < pc.size.y ? X.y : 2 * pc.size.y - 2 - X.y);
+    // DFN image: exposed colour, NaN -> 0, at most 65504; padded rows mirror at the image height (a render of 16 pixels
+    // or fewer folds past zero: held at the first pixel)
+    ivec2 S = ivec2(X.x < pc.size.x ? X.x : max(2 * pc.size.x - 2 - X.x, 0), X.y < pc.size.y ? X.y : max(2 * pc.size.y - 2 - X.y, 0));
 #ifdef LT_ATTR_LATE
     // every store of the thread at its end: a load from a uniform address (the guide table, the parameter block) after a
     // store is a load per lane with its wait, before any store it is a scalar load

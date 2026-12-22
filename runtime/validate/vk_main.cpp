@@ -7,7 +7,9 @@
 // ONR_VALIDATE_TL=1: the colour also as the transparency layer. ONR_VALIDATE_VK_GENERAL=1: the guides in GENERAL
 // (copied where they are) instead of SHADER_READ_ONLY_OPTIMAL. ONR_VALIDATE_VK_DEPTH=1: depth in a D32_SFLOAT depth
 // image (DEPTH_STENCIL_READ_ONLY_OPTIMAL), =2 in D32_SFLOAT_S8_UINT. ONR_VALIDATE_VK_CHAIN=split: the game's features
-// in the extension structures, not in VkPhysicalDeviceVulkan1xFeatures. ONR_VALIDATE_LOOP=n: the last frame n more
+// in the extension structures, not in VkPhysicalDeviceVulkan1xFeatures. ONR_VALIDATE_VK_MAINT1=1: the game's chain starts
+// with VK_EXT_cooperative_matrix_maintenance1's features, the ones the GPU has on (as OptiScaler's device hook puts them,
+// a structure newer than the headers). ONR_VALIDATE_LOOP=n: the last frame n more
 // times without new guides (timing: the runtime's GPU time, and the host's timestamps around RecordVk).
 // ONR_VALIDATE_VK_NOVIEWS=1: no views given (everything copied). ONR_VALIDATE_LOAD=n: n copies of 256 MB in the command buffer before the evaluate.
 // ONR_VALIDATE_RENDER=WxH: the first feature renders at WxH (the guides' top left corner).
@@ -288,6 +290,22 @@ int wmain(int argc, wchar_t** argv) {
         game.queueCreateInfoCount = comp == UINT32_MAX ? 1 : 2;
         game.pQueueCreateInfos = qci;
         game.pEnabledFeatures = &gcore;
+        struct {
+            VkStructureType sType;
+            void* pNext;
+            VkBool32 v[5];
+        } maint1{static_cast<VkStructureType>(1000659000)};
+        const char* maint1_ext = "VK_EXT_cooperative_matrix_maintenance1";
+        if (getenv("ONR_VALIDATE_VK_MAINT1")) {
+            VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &maint1};
+            vkGetPhysicalDeviceFeatures2(pd, &f2);
+            maint1.pNext = const_cast<void*>(game.pNext);
+            game.pNext = &maint1;
+            game.enabledExtensionCount = 1;
+            game.ppEnabledExtensionNames = &maint1_ext;
+            printf("game chain: VK_EXT_cooperative_matrix_maintenance1 first (%u %u %u %u %u)\n", maint1.v[0], maint1.v[1], maint1.v[2],
+                   maint1.v[3], maint1.v[4]);
+        }
         VkDeviceCreateInfo mine{};
         void* setup = nullptr;
         const int32_t prc = a5.PrepareVkDevice(pd, &game, &mine, &setup);
@@ -468,17 +486,18 @@ int wmain(int argc, wchar_t** argv) {
         }
         uint32_t backend = 0;
         a5.v4.GetBackend(ctx, &backend);
-        // ONR_VALIDATE_CFMT / ONR_VALIDATE_DFMT / ONR_VALIDATE_MVFMT=<VkFormat>: colour / depth / motion vectors described
-        // in a format the runtime does not read (58, A2R10G10B10, for example; only the descriptor changes); RecordVk must
+        // ONR_VALIDATE_CFMT / ONR_VALIDATE_DFMT / ONR_VALIDATE_MVFMT / ONR_VALIDATE_AFMT / ONR_VALIDATE_NFMT=<VkFormat>: colour /
+        // depth / motion vectors / diffuse albedo / normals described in a format the runtime does not read (58, A2R10G10B10, for example; only the descriptor changes); RecordVk must
         // refuse the frame with ONR_RR_UNSUPPORTED. The command buffer is ended and never submitted.
-        if (const char* fe[3] = {getenv("ONR_VALIDATE_CFMT"), getenv("ONR_VALIDATE_DFMT"), getenv("ONR_VALIDATE_MVFMT")}; fe[0] || fe[1] || fe[2]) {
+        if (const char* fe[5] = {getenv("ONR_VALIDATE_CFMT"), getenv("ONR_VALIDATE_DFMT"), getenv("ONR_VALIDATE_MVFMT"), getenv("ONR_VALIDATE_AFMT"),
+                                getenv("ONR_VALIDATE_NFMT")}; fe[0] || fe[1] || fe[2] || fe[3] || fe[4]) {
             OnrRrFrame fr{};
             fr.size = sizeof fr;
             fr.render_width = ci.max_render_width, fr.render_height = ci.max_render_height;
-            OnrRrTexture* t[3] = {&fr.color, &fr.depth, &fr.motion};
-            const int slot[3] = {0, 5, 6};
-            OnrRrVkImage d[3];
-            for (int i = 0; i < 3; ++i) {
+            OnrRrTexture* t[5] = {&fr.color, &fr.depth, &fr.motion, &fr.diffuse_albedo, &fr.normals};
+            const int slot[5] = {0, 5, 6, 1, 3};
+            OnrRrVkImage d[5];
+            for (int i = 0; i < 5; ++i) {
                 d[i] = tex[slot[i]].desc;
                 if (fe[i]) d[i].format = uint32_t(atoi(fe[i]));
                 *t[i] = OnrRrTexture{&d[i], uint32_t(tex[slot[i]].layout), 0, 0};
@@ -489,8 +508,8 @@ int wmain(int argc, wchar_t** argv) {
             vkEndCommandBuffer(cb);
             api.GetLastError(err, sizeof err);
             const bool ok = rc == ONR_RR_UNSUPPORTED && strstr(err, "which is not read");
-            printf("format refusal (colour %s, depth %s, motion vectors %s): rc %d, %s -> %s\n", fe[0] ? fe[0] : "-", fe[1] ? fe[1] : "-",
-                   fe[2] ? fe[2] : "-", rc, err, ok ? "OK" : "FAIL");
+            printf("format refusal (colour %s, depth %s, motion vectors %s, diffuse albedo %s, normals %s): rc %d, %s -> %s\n", fe[0] ? fe[0] : "-", fe[1] ? fe[1] : "-",
+                   fe[2] ? fe[2] : "-", fe[3] ? fe[3] : "-", fe[4] ? fe[4] : "-", rc, err, ok ? "OK" : "FAIL");
             api.Destroy(ctx);
             return ok ? 0 : 1;
         }
