@@ -49,6 +49,13 @@ target_compile_options(asi_test_pal_binary PRIVATE /permissive- /utf-8)
 target_link_libraries(asi_test_pal_binary PRIVATE asi_deps d3d12 dxgi ole32)
 set_target_properties(asi_test_pal_binary PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/asi-tests
     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/asi-tests)
+# test_config_reload: openrr-amd.ini edited with the game open
+add_executable(asi_test_config_reload ${ASI}/tests/test_config_reload.cpp ${ASI}/src/rr_pe_config.cpp)
+target_include_directories(asi_test_config_reload PRIVATE ${ASI}/src)
+target_compile_definitions(asi_test_config_reload PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+target_compile_options(asi_test_config_reload PRIVATE /permissive- /utf-8)
+set_target_properties(asi_test_config_reload PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/asi-tests
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/asi-tests)
 # test_mochi_hook: the legacy path's hook through dlssnr-amd.asi's MinHook relay, with a second module (TEST_NR_DLL)
 add_executable(asi_test_mochi_hook ${ASI}/tests/test_mochi_hook.cpp)
 target_include_directories(asi_test_mochi_hook PRIVATE ${ASI}/src ${MINHOOK}/include)

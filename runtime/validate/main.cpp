@@ -37,12 +37,14 @@
 #include <thread>
 #include <vector>
 
+#include "guide_case.hpp"
 #include "opennr_rr_api.h"
 
 namespace {
 
-std::map<std::string, int> g_dbg;
-std::mutex g_dbg_m;
+// never destroyed: the debug layer still calls back (live objects) while the DLLs unload
+std::map<std::string, int>& g_dbg = *new std::map<std::string, int>;
+std::mutex& g_dbg_m = *new std::mutex;
 
 void debug_layer() {
     const char* e = getenv("ONR_VALIDATE_D3D12_DEBUG");
@@ -381,17 +383,25 @@ int wmain(int argc, wchar_t** argv) {
         const bool e5_uav = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &e5, sizeof e5)) &&
                             (e5.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW);
         const D3D12_RESOURCE_STATES out_state = re9 == 1 && !e5_uav ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        const GuideCase gc(RW, RH);
         Tex tex[8];
-        for (int i = 0; i < 8; ++i) tex[i] = make_tex(RW, RH, gs[i].f, gs[i].bpp, gs[i].fl, SRV);
+        // ONR_VALIDATE_TIGHT=1: the guides with USE_TIGHT_ALIGNMENT, as Pragmata's motion vectors; =2: the output too. The same
+        // hashes. Every Close() of a list the runtime recorded on is checked before anything runs.
+        const int tight = getenv("ONR_VALIDATE_TIGHT") ? atoi(getenv("ONR_VALIDATE_TIGHT")) : 0;
+        for (auto& g : gs)
+            if (tight) g.fl |= D3D12_RESOURCE_FLAGS(0x400);
+        for (int i = 0; i < 8; ++i) tex[i] = make_tex(gc.tw(i, RW), gc.th(i, RH), gs[i].f, gs[i].bpp, gs[i].fl, SRV);
+        if (tight) printf("tight alignment: motion vectors' desc flags 0x%x, alignment %llu\n", tex[6].res->GetDesc().Flags, tex[6].res->GetDesc().Alignment);
         Tex out = re9 == 1 ? make_tex(OW, OH, DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 4, e5_uav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE, out_state)
-                           : make_tex(OW, OH, typeless ? DXGI_FORMAT_R16G16B16A16_TYPELESS : DXGI_FORMAT_R16G16B16A16_FLOAT, 8, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                           : make_tex(OW, OH, typeless ? DXGI_FORMAT_R16G16B16A16_TYPELESS : DXGI_FORMAT_R16G16B16A16_FLOAT, 8,
+                                      D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAGS(tight == 2 ? 0x400 : 0),
                                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         // ONR_VALIDATE_RETEX=1: the guides and the output released and made again before every frame, the GPU done with them
         // (the same hashes: the driver gives handles and memory back for other textures)
         auto retex = [&] {
             for (Tex* t : {&tex[0], &tex[1], &tex[2], &tex[3], &tex[4], &tex[5], &tex[6], &tex[7], &out}) t->res->Release();
             out = make_tex(OW, OH, out.fmt, out.bpp, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, out_state);
-            for (int i = 7; i >= 0; --i) tex[i] = make_tex(RW, RH, gs[i].f, gs[i].bpp, gs[i].fl, SRV);
+            for (int i = 7; i >= 0; --i) tex[i] = make_tex(gc.tw(i, RW), gc.th(i, RH), gs[i].f, gs[i].bpp, gs[i].fl, SRV);
         };
         if (re9) {
             D3D12_RESOURCE_DESC dd = tex[5].res->GetDesc();
@@ -416,9 +426,9 @@ int wmain(int argc, wchar_t** argv) {
         // (the 64-byte record path must give the hashes without them). ONR_VALIDATE_TLMV=1: zero layer motion vectors at
         // the output size (committed resources start zeroed)
         const char* tloe = getenv("ONR_VALIDATE_TLO");
-        Tex tot = tloe && !strcmp(tloe, "1") ? make_tex(RW, RH, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, D3D12_RESOURCE_FLAG_NONE, SRV) : Tex{};
+        Tex tot = tloe && !strcmp(tloe, "1") ? make_tex(RW, RH, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, D3D12_RESOURCE_FLAGS(tight ? 0x400 : 0), SRV) : Tex{};
         Tex zt = make_tex(RW, RH, DXGI_FORMAT_R16_FLOAT, 2, D3D12_RESOURCE_FLAG_NONE, SRV);
-        Tex tmv = getenv("ONR_VALIDATE_TLMV") ? make_tex(OW, OH, DXGI_FORMAT_R16G16_FLOAT, 4, D3D12_RESOURCE_FLAG_NONE, SRV) : Tex{};
+        Tex tmv = getenv("ONR_VALIDATE_TLMV") ? make_tex(OW, OH, DXGI_FORMAT_R16G16_FLOAT, 4, D3D12_RESOURCE_FLAGS(tight ? 0x400 : 0), SRV) : Tex{};
         UINT64 up_stride = ((UINT64(RW) * 8 + 255) & ~255ull) * RH;
         // a game dump's scene (tools/rrdump.py) may also have ColorBeforeTransparency and the SSS guide, per frame
         struct X { const wchar_t* dir; DXGI_FORMAT f; UINT bpp; Tex t; };
@@ -501,6 +511,32 @@ int wmain(int argc, wchar_t** argv) {
             if (dbg) debug_report();
             return ok ? 0 : 1;
         }
+        // ONR_VALIDATE_SMALL=1: every optional guide as a black 1x1 texture (with ONR_VALIDATE_TL the layer stays full and its
+        // opacity is 1x1): the hashes of =0, the same guides black at the render size. Before them each required guide 1x1
+        // and with its subrect one texel too far: the network runs.
+        // ONR_VALIDATE_SMALL_AT=n: the motion vectors 1x1 at frame n alone
+        const int tiny = getenv("ONR_VALIDATE_SMALL") ? atoi(getenv("ONR_VALIDATE_SMALL")) : -1;
+        const int small_at = getenv("ONR_VALIDATE_SMALL_AT") ? atoi(getenv("ONR_VALIDATE_SMALL_AT")) : -1;
+        Tex dot[3]{};
+        int bad_guide = -1;
+        if (tiny >= 0 || small_at >= 0) {
+            const DXGI_FORMAT df[3] = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_R16G16_FLOAT};
+            for (int i = 0; i < 3; ++i) dot[i] = make_tex(tiny ? 1 : RW, tiny ? 1 : RH, df[i], 8, D3D12_RESOURCE_FLAG_NONE, SRV);
+        }
+        auto small_required = [&](OnrRrFrame& fr) {
+            OnrRrTexture* t[6] = {&fr.color, &fr.diffuse_albedo, &fr.specular_albedo, &fr.normals, &fr.depth, &fr.motion};
+            const int k = bad_guide;
+            if (k < 6) t[k]->resource = dot[k == 4 ? 1 : k == 5 ? 2 : 0].res;
+            else k & 1 ? t[k - 6]->x = 1 : t[k - 6]->y = 1;
+        };
+        auto small_guides = [&](OnrRrFrame& fr) {
+            const bool tl = getenv("ONR_VALIDATE_TL") != nullptr;
+            const std::pair<OnrRrTexture*, int> o[] = {{&fr.roughness, 1}, {&fr.specular_hit_distance, 1}, {&fr.disocclusion_mask, 1}, {&fr.sss_guide, 1},
+                {&fr.responsivity_mask, 1}, {&fr.color_before_transparency, 0}, {&fr.depth_of_field_guide, 1}, {&fr.specular_motion, 2},
+                {&fr.transparency_opacity, 0}, {&fr.transparency_layer, 0}};
+            for (auto& [t, d] : o)
+                if (t != &fr.transparency_layer || !tl) *t = OnrRrTexture{dot[d].res, uint32_t(SRV), 0, 0};
+        };
         auto set_fast = reinterpret_cast<int32_t (*)(void*, int32_t)>(GetProcAddress(dll, "OnrRrSetFastMode"));
         auto get_fast = reinterpret_cast<int32_t (*)(void*)>(GetProcAddress(dll, "OnrRrGetFastMode"));
         if (getenv("ONR_VALIDATE_FAST") && set_fast) set_fast(ctx, atoi(getenv("ONR_VALIDATE_FAST")) == 2 ? 2 : 1);
@@ -854,6 +890,8 @@ int wmain(int argc, wchar_t** argv) {
             if (slog) fprintf(slog, "cycle %d %ux%u frame %u %016llx\n", sr.cycle, ssize[sr.k][2], ssize[sr.k][3], sr.before, (unsigned long long)h);
         };
         uint32_t main_logged = 0;
+        int jobs_left = 0, jobs_known = 0, jobs_lost = 0;   // ONR_VALIDATE_JOBS
+        uint32_t last_backend = ONR_RR_BACKEND_VULKAN;
         auto run_frame = [&](int f, bool upload_guides = true) {
             // guides into the textures
             if (upload_guides && !re9 && getenv("ONR_VALIDATE_RETEX")) retex();
@@ -864,7 +902,10 @@ int wmain(int argc, wchar_t** argv) {
                 auto d = read_file(p);
                 if (re9) d = to_re9(i, d, f);
                 UINT pitch = (RW * gs[i].bpp + 255) & ~255u;
-                for (UINT y = 0; y < RH; ++y) memcpy(um + up_stride * i + UINT64(y) * pitch, d.data() + size_t(y) * RW * gs[i].bpp, size_t(RW) * gs[i].bpp);
+                const UINT tw = gc.tw(i, RW), th = gc.th(i, RH);
+                for (UINT y = 0; y < th; ++y)
+                    if (!gc.on) memcpy(um + up_stride * i + UINT64(y) * pitch, d.data() + size_t(y) * RW * gs[i].bpp, size_t(RW) * gs[i].bpp);
+                    else for (UINT x = 0; x < tw; ++x) gc.texel(i, x, y, d.data(), RW, gs[i].bpp, um + up_stride * i + UINT64(y) * pitch + size_t(x) * gs[i].bpp);
                 // ONR_VALIDATE_NAN=1: every 997th texel of the colour and the motion vectors (fp16) as NaN; =2 every other one
                 // as inf, as the Vulkan validator's ONR_VALIDATE_POISON does
                 if (const char* nv = getenv("ONR_VALIDATE_NAN"); nv && (i == 0 || i == 6) && gs[i].bpp % 2 == 0)
@@ -877,7 +918,7 @@ int wmain(int argc, wchar_t** argv) {
                 cl[0]->ResourceBarrier(1, &b);
                 D3D12_TEXTURE_COPY_LOCATION dst{tex[i].res, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
                 D3D12_TEXTURE_COPY_LOCATION src{upload, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
-                src.PlacedFootprint = {up_stride * i, {gs[i].up, RW, RH, 1, pitch}};
+                src.PlacedFootprint = {up_stride * i, {gs[i].up, tw, th, 1, pitch}};
                 cl[0]->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
                 std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
                 cl[0]->ResourceBarrier(1, &b);
@@ -997,7 +1038,7 @@ int wmain(int argc, wchar_t** argv) {
             if (auto fl = json_list(js, at, "flags"); !fl.empty()) fr.flags |= uint32_t(fl[0]);
             OnrRrTexture* t[8] = {&fr.color, &fr.diffuse_albedo, &fr.specular_albedo, &fr.normals, &fr.roughness, &fr.depth, &fr.motion,
                                   &fr.specular_hit_distance};
-            for (int i = 0; i < 8; ++i) *t[i] = OnrRrTexture{tex[i].res, uint32_t(SRV), 0, 0};
+            for (int i = 0; i < 8; ++i) *t[i] = OnrRrTexture{tex[i].res, uint32_t(SRV), gc.ox(i), gc.oy(i)};
             if (xon[0]) fr.color_before_transparency = OnrRrTexture{xs[0].t.res, uint32_t(SRV), 0, 0};
             if (xon[1]) fr.sss_guide = OnrRrTexture{xs[1].t.res, uint32_t(SRV), 0, 0};
             // ONR_VALIDATE_DM=1 / ONR_VALIDATE_SSS=1: the roughness texture (R16F) also given as the disocclusion mask /
@@ -1005,6 +1046,11 @@ int wmain(int argc, wchar_t** argv) {
             if (getenv("ONR_VALIDATE_DM")) fr.disocclusion_mask = OnrRrTexture{tex[4].res, uint32_t(SRV), 0, 0};
             if (getenv("ONR_VALIDATE_SSS")) fr.sss_guide = OnrRrTexture{tex[4].res, uint32_t(SRV), 0, 0};
             // ONR_VALIDATE_DM_INVERT=1: the mask read as 1 - mask (the host's diagnostic switch)
+            // ONR_VALIDATE_LOST=n (Vulkan backend): frame n asks for a reset and its list is thrown away (Cancel); the next one's
+            // output must be that of =-n, where frame n goes without asking and frame n + 1 asks. ONR_VALIDATE_LOST_JOBS=1: not
+            // cancelled, but the oldest of 65 jobs
+            const int lost = getenv("ONR_VALIDATE_LOST") ? atoi(getenv("ONR_VALIDATE_LOST")) : 0;
+            if (lost && f == (lost > 0 ? lost : 1 - lost)) fr.flags |= ONR_RR_FRAME_RESET;
             if (getenv("ONR_VALIDATE_DM_INVERT")) fr.flags |= ONR_RR_FRAME_DM_INVERT;
             if (getenv("ONR_VALIDATE_DM_CLAMP")) fr.flags |= ONR_RR_FRAME_DM_CLAMP;
             if (getenv("ONR_VALIDATE_SSS_CLAMP")) fr.flags |= ONR_RR_FRAME_SSS_CLAMP;
@@ -1035,6 +1081,8 @@ int wmain(int argc, wchar_t** argv) {
             if (tot.res) fr.transparency_opacity = OnrRrTexture{tot.res, uint32_t(SRV), 0, 0};
             if (envv("ONR_VALIDATE_TLO") == 2) fr.transparency_opacity = fr.specular_albedo;
             if (tmv.res) fr.transparency_motion = OnrRrTexture{tmv.res, uint32_t(SRV), 0, 0};
+            if (tiny >= 0) small_guides(fr);
+            if (bad_guide >= 0) small_required(fr);
             if (getenv("ONR_VALIDATE_V1")) fr.size = ONR_RR_FRAME_SIZE_V1;
             if (getenv("ONR_VALIDATE_V4")) fr.size = ONR_RR_FRAME_SIZE_V4;
             void* job = nullptr;
@@ -1049,6 +1097,15 @@ int wmain(int argc, wchar_t** argv) {
             cl[0]->EndQuery(ph, D3D12_QUERY_TYPE_TIMESTAMP, 0);
             uint32_t now = ONR_RR_BACKEND_VULKAN;
             if (a4.GetBackend) a4.GetBackend(ctx, &now);
+            // the runtime went to Vulkan (ONR_RR_TEST_D3D12_BUILD_FAIL): one more Record, as a host that asked just before
+            // (ONR_VALIDATE_LATE=0: without it)
+            const char* late = getenv("ONR_VALIDATE_LATE");
+            if (!(late && *late == '0') && now == ONR_RR_BACKEND_VULKAN && last_backend == ONR_RR_BACKEND_D3D12) {
+                printf("the backend went to Vulkan: one frame more through Record\n");
+                now = ONR_RR_BACKEND_D3D12, last_backend = ONR_RR_BACKEND_VULKAN;
+            } else {
+                last_backend = now;
+            }
             if (now == ONR_RR_BACKEND_D3D12) {
                 // the whole frame on the game's list; a hop stops at the image, the host's list, the rest on the second list
                 OnrRrDenoisedImage im{sizeof im};
@@ -1070,7 +1127,15 @@ int wmain(int argc, wchar_t** argv) {
                     printf("second feature made at frame %d, between the main one's Record and its submit\n", f);
                 }
                 cl[0]->EndQuery(ph, D3D12_QUERY_TYPE_TIMESTAMP, 1);
-                cl[0]->Close();
+                hr_check(cl[0]->Close(), "Close (first list)");
+                if (jobs_left) {
+                    if (!job) throw std::runtime_error("ONR_VALIDATE_JOBS needs loop or display");
+                    ++(a2.PrepareDenoised(ctx, job, ONR_RR_EDIT_OFF, &im) ? jobs_lost : jobs_known);
+                    ID3D12CommandList* first = cl[0];
+                    q->ExecuteCommandLists(1, &first);
+                    wait_gpu();
+                    return;
+                }
                 reset_pair(al[1], cl[1]);
                 cl[1]->EndQuery(ph, D3D12_QUERY_TYPE_TIMESTAMP, 2);
                 if (job) {
@@ -1126,6 +1191,16 @@ int wmain(int argc, wchar_t** argv) {
                 api.GetLastError(err, sizeof err);
                 throw std::runtime_error(std::string("RecordInputs: ") + err);
             }
+            if (lost && f == std::abs(lost)) {
+                if (!getenv("ONR_VALIDATE_LOST_JOBS")) api.Cancel(ctx, job);
+                else {
+                    fr.flags &= ~uint32_t(ONR_RR_FRAME_RESET);
+                    for (int k = 0; k < 64; ++k)
+                        if (api.RecordInputs(ctx, &fr, cl[0], &job)) throw std::runtime_error("RecordInputs (jobs)");
+                }
+                hr_check(cl[0]->Close(), "Close (thrown away)");
+                return;
+            }
             cl[0]->EndQuery(ph, D3D12_QUERY_TYPE_TIMESTAMP, 1);
             // ABI 2: the host's hop, recorded now: buffer -> texture -> buffer on the same queue
             OnrRrDenoisedImage im{sizeof im};
@@ -1135,7 +1210,7 @@ int wmain(int argc, wchar_t** argv) {
                 if (im.buffer) hop_lists(im);
 
             }
-            cl[0]->Close();
+            hr_check(cl[0]->Close(), "Close (first list)");
             reset_pair(al[1], cl[1]);
             cl[1]->EndQuery(ph, D3D12_QUERY_TYPE_TIMESTAMP, 2);
             if (api.RecordOutput(ctx, job, cl[1])) throw std::runtime_error("RecordOutput");
@@ -1210,6 +1285,16 @@ int wmain(int argc, wchar_t** argv) {
             }
         };
 
+        // the readback's hash, and whether every channel is finite
+        auto out_hash = [&](bool& finite) {
+            uint16_t* m = nullptr;
+            rb->Map(0, nullptr, reinterpret_cast<void**>(&m));
+            uint64_t h = 1469598103934665603ull;
+            finite = true;
+            for (size_t i = 0; i < size_t(OW) * OH * 4; ++i) h = (h ^ m[i]) * 1099511628211ull, finite = finite && (m[i] & 0x7C00) != 0x7C00;
+            rb->Unmap(0, nullptr);
+            return h;
+        };
         // frame 0 until the network has run it (the frames before get the scaled colour while it builds)
         OnrRrInfo info{sizeof info};
         auto t0 = std::chrono::steady_clock::now();
@@ -1224,6 +1309,22 @@ int wmain(int argc, wchar_t** argv) {
         }
         printf("network ready after %.1f s (weights: %s)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
                info.weights_source);
+        if (tiny == 1) {
+            bool ok = true;
+            for (bad_guide = 0; bad_guide < 12; ++bad_guide) {
+                const uint32_t before = info.frames;
+                run_frame(0);
+                bool fin;
+                const uint64_t h = out_hash(fin);
+                api.GetInfo(ctx, &info);
+                const bool good = fin && info.frames == before + 1 && info.state == ONR_RR_STATE_READY;
+                printf("required guide %d %s: %016llx -> %s\n", bad_guide % 6, bad_guide < 6 ? "1x1" : "one texel off", (unsigned long long)h, good ? "OK" : "FAIL");
+                ok = ok && good;
+            }
+            bad_guide = -1;
+            if (!ok) return 1;
+        }
+        if (tiny >= 0) for (int k = 0; k < (tiny ? 1 : 13); ++k) run_frame(0);
         // ONR_VALIDATE_FAST=1: the runtime's fast mode (OnrRrSetFastMode) from the start, built with the network;
         // ONR_VALIDATE_FAST_FLIP=n: and flipped every n frames. ONR_VALIDATE_FAST_AT=n: asked at frame n, and it waits there for
         // the kernels (frame n itself still runs on the others if they are not built)
@@ -1238,12 +1339,23 @@ int wmain(int argc, wchar_t** argv) {
                 set_fast(ctx, fast_level);
             }
         };
+        // ONR_VALIDATE_JOBS=n (D3D12 backend, loop or display): n frames stopped at the denoised image and never finished.
+        // Past 64 the runtime drops the oldest job: the one Record has just given must be known, and a frame after them whole.
+        if (const char* jn = getenv("ONR_VALIDATE_JOBS")) {
+            for (jobs_left = atoi(jn); jobs_left > 0; --jobs_left) run_frame(0);
+            printf("jobs left pending: %d known right after Record, %d lost\n", jobs_known, jobs_lost);
+            if (!jobs_known) throw std::runtime_error("ONR_VALIDATE_JOBS needs the D3D12 backend");
+            if (!jobs_lost) run_frame(0);
+            printf("jobs -> %s\n", jobs_lost ? "FAIL" : "OK");
+            return jobs_lost ? 1 : 0;
+        }
         printf("frame  PSNR dB  equal %%   GPU ms (ingest + network + pack)  output hash\n");
         int bad = 0;
         double lo = 1e9, hi = 0;
         for (int f = 0; f < nframes; ++f) {
             fast_sync(f);
             const auto fast_t0 = std::chrono::steady_clock::now();
+            bad_guide = f == small_at ? 5 : -1;
             if (f) run_frame(f);
             if (f == fast_at && get_fast) {
                 while (get_fast(ctx) == 2) std::this_thread::sleep_for(std::chrono::milliseconds(5));

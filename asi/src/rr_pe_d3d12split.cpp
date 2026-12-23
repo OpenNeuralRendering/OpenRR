@@ -61,6 +61,7 @@ enum Slot : unsigned {
     kIASetIndexBuffer = 43, kIASetVertexBuffers = 44, kSOSetTargets = 45, kOMSetRenderTargets = 46,
     kBeginQuery = 52, kEndQuery = 53, kSetPredication = 55,
     kOMSetDepthBounds = 62, kSetSamplePositions = 63, kSetViewInstanceMask = 65,   // List1
+    kWriteBufferImmediate = 66,                                                    // List2
     kBeginRenderPass = 68, kEndRenderPass = 69,
     kInitializeMetaCommand = 70, kExecuteMetaCommand = 71,
     kBuildRaytracingAccelerationStructure = 72, kEmitRaytracingAccelerationStructurePostbuildInfo = 73,
@@ -484,8 +485,16 @@ struct Segment {
     Job job;
     Cont* cont{};
 };
+// Written by the GPU at the end of a cut list's first half: whether a list that no hooked queue executed ran all the
+// same (on a queue whose class is not hooked, its continuations lost) or was thrown away, which D3D12 allows.
+struct Mark {
+    const volatile uint32_t* at{};   // null: the list takes no marker
+    uint32_t id{};
+    bool ran() const { return at && *at == id; }
+};
 struct Cut {
     std::vector<Segment> segments;
+    Mark mark;
 };
 
 std::recursive_mutex g_mutex;   // cuts, continuations, patching (a Release inside a cut can come back in)
@@ -507,6 +516,49 @@ void unhold(void* self) {
 std::vector<std::unique_ptr<Cont>> g_conts;
 bool g_disabled{};
 std::string g_disabled_why;
+
+struct MarkRing {
+    ID3D12Device* device{};
+    ID3D12Resource* buffer{};
+    const uint32_t* map{};
+};
+constexpr uint32_t kMarks = 16384;
+std::vector<MarkRing> g_mark_rings;
+uint32_t g_mark_id{};
+std::vector<Mark> g_unrun;   // of the last lists reset or released unexecuted: the GPU may still be on its way to them
+
+// Records the marker into `list` (methods of `cls`), the end of its first half.
+Mark mark(ID3D12Device* device, const ListClass* cls, List* list) {
+    if (cls->slots <= kWriteBufferImmediate) return {};
+    auto ring = std::find_if(g_mark_rings.begin(), g_mark_rings.end(), [&](auto& r) { return r.device == device; });
+    if (ring == g_mark_rings.end()) {
+        MarkRing n{device};
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_READBACK};
+        D3D12_RESOURCE_DESC rd{D3D12_RESOURCE_DIMENSION_BUFFER, 0, kMarks * 4, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+                               D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE};
+        void* m = nullptr;
+        if (SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                      IID_PPV_ARGS(&n.buffer))) &&
+            SUCCEEDED(n.buffer->Map(0, nullptr, &m)))
+            n.map = static_cast<const uint32_t*>(m);
+        ring = g_mark_rings.insert(g_mark_rings.end(), n);   // for good, as the continuations
+    }
+    if (!ring->map) return {};
+    if (!++g_mark_id) ++g_mark_id;
+    const uint32_t i = g_mark_id % kMarks;
+    const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER p{ring->buffer->GetGPUVirtualAddress() + i * 4, g_mark_id};
+    reinterpret_cast<void(STDMETHODCALLTYPE*)(List*, UINT, const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER*,
+                                              const D3D12_WRITEBUFFERIMMEDIATE_MODE*)>(cls->orig[kWriteBufferImmediate])(
+        list, 1, &p, nullptr);
+    return {ring->map + i, g_mark_id};
+}
+
+void disable_unhooked() {
+    if (g_disabled) return;
+    g_disabled = true;
+    g_disabled_why = "a cut command list was reset or released without being executed through a hooked queue";
+    log("[openrr] bridge: %s; the in-list path is off for this session", g_disabled_why.c_str());
+}
 
 struct QueueClass {
     void** vtable{};
@@ -561,16 +613,29 @@ void abandon(Cut& cut) {
     cut.segments.clear();
 }
 
+// Reset or released with the cut still pending: the list was executed on a queue whose class was not hooked (its
+// continuations never ran: the frame lost its second half; do not cut again), or thrown away, and then its marker
+// never comes.
+void drop_pending(std::unordered_map<void*, Cut>::iterator it, bool reset) {
+    const Mark m = it->second.mark;
+    abandon(it->second);
+    clear_pair(it->first);
+    g_cuts.erase(it);
+    --g_pending;
+    if (m.ran() || (!m.at && reset)) return disable_unhooked();
+    if (!m.at) return;
+    static bool said = false;
+    if (!said) log("[openrr] bridge: a cut command list was %s and the GPU has not run it: taken as thrown away", reset ? "reset" : "released");
+    said = true;
+    if (g_unrun.size() == 64) g_unrun.erase(g_unrun.begin());
+    g_unrun.push_back(m);
+}
+
 void forget_list(void* self) {
     if (g_pending.load(std::memory_order_acquire) || g_held_count.load(std::memory_order_acquire)) {
         std::lock_guard<std::recursive_mutex> guard(g_mutex);
         auto it = g_cuts.find(self);
-        if (it != g_cuts.end()) {
-            abandon(it->second);
-            g_cuts.erase(it);
-            clear_pair(self);
-            --g_pending;
-        }
+        if (it != g_cuts.end()) drop_pending(it, false);
         unhold(self);
     }
     std::lock_guard<std::mutex> guard(g_state_mutex);
@@ -601,20 +666,7 @@ HRESULT STDMETHODCALLTYPE hk_Reset(List* self, ID3D12CommandAllocator* allocator
         std::lock_guard<std::recursive_mutex> guard(g_mutex);
         unhold(self);
         auto it = g_cuts.find(self);
-        if (it != g_cuts.end()) {
-            // Reset with the cut still pending: the list was executed on a queue whose class was not
-            // hooked (its continuations never ran), or thrown away. Either way the frame lost the
-            // second half once; do not cut again.
-            abandon(it->second);
-            g_cuts.erase(it);
-            clear_pair(self);
-            --g_pending;
-            if (!g_disabled) {
-                g_disabled = true;
-                g_disabled_why = "a cut command list was reset without being executed through a hooked queue";
-                log("[openrr] bridge: %s; the in-list path is off for this session", g_disabled_why.c_str());
-            }
-        }
+        if (it != g_cuts.end()) drop_pending(it, true);
     }
     const HRESULT hr = orig_fn<HRESULT(STDMETHODCALLTYPE*)(List*, ID3D12CommandAllocator*, ID3D12PipelineState*)>(
         self, kReset)(self, allocator, pso);
@@ -1570,6 +1622,8 @@ bool is_target_allowed(const void* fn, std::string* out_mod) {
 
 bool prepare(List* list, std::string* why) {
     std::lock_guard<std::recursive_mutex> guard(g_mutex);
+    for (const Mark& m : g_unrun)
+        if (m.ran()) disable_unhooked();
     if (g_disabled) { *why = g_disabled_why; return false; }
     if (!patch_list_class(list, why)) { g_disabled = true; g_disabled_why = *why; return false; }
     void** vt = *reinterpret_cast<void***>(list);
@@ -1705,6 +1759,8 @@ bool cut(List* list, Job job, const std::shared_ptr<Snapshot>& state, std::strin
     // Close the half recorded so far: the list itself on the first cut, the previous continuation on
     // a later one in the same list (one per pass).
     List* current = static_cast<List*>(target_of(list));
+    Mark first;
+    if (current == list) first = mark(cont->device, cls, list);
     const HRESULT hr = reinterpret_cast<HRESULT(STDMETHODCALLTYPE*)(List*)>(
         current == list ? cls->orig[kClose] : own_fn(current, kClose))(current);
     if (FAILED(hr)) {
@@ -1721,7 +1777,7 @@ bool cut(List* list, Job job, const std::shared_ptr<Snapshot>& state, std::strin
     // the evaluate recorded its copies: the next cut in this list starts from that.
     *state_of(list) = state->state;
     auto& c = g_cuts[list];
-    if (c.segments.empty()) ++g_pending;
+    if (c.segments.empty()) ++g_pending, c.mark = first;
     c.segments.push_back(Segment{std::move(job), cont});
     set_pair(list, reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(cont->list) | (foreign ? kForeign : 0)));
     return true;

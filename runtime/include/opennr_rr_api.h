@@ -70,8 +70,8 @@ extern "C" {
 #define ONR_RR_ABI_VERSION_4 4
 #define ONR_RR_ABI_VERSION_5 5
 
-#define ONR_RR_RUNTIME_VERSION "0.2.1"
-#define ONR_RR_RUNTIME_VERSION_RC 0, 2, 1, 0
+#define ONR_RR_RUNTIME_VERSION "0.2.2"
+#define ONR_RR_RUNTIME_VERSION_RC 0, 2, 2, 0
 
 enum OnrRrResult {
     ONR_RR_OK = 0,
@@ -131,7 +131,8 @@ enum OnrRrFrameFlags {
 };
 
 // A texture of the frame: null resource = absent. state = the D3D12_RESOURCE_STATES it is in when the frame is
-// recorded; it is left in that state. (x, y) = top-left of the subrect the frame uses.
+// recorded; it is left in that state. (x, y) = top-left of the subrect the frame uses. Where a subrect of the render extent
+// goes past the texture the guide reads as zeros.
 typedef struct OnrRrTexture {
     void* resource;   // ID3D12Resource*
     uint32_t state;

@@ -8,7 +8,7 @@ inside the [OpenNR OptiScaler fork](https://github.com/MatheusFerreiraS/OpenNR-O
 Ray Reconstruction, OptiScaler hands the frame to OpenRR. RX 7000 cards and RDNA3 / RDNA 3.5 graphics are
 experimental.
 
-**Status:** 0.2.1, released on 2026-12-21. Linux through Proton is experimental.
+**Status:** 0.2.2, released on 2026-12-23. Linux through Proton is experimental.
 
 Copyright (c) 2026 Matheus Ferreira de Souza. License: GPL-3.0-or-later; 0.1.7 and earlier are MIT (see
 [License](#license)).

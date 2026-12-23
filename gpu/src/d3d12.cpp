@@ -565,10 +565,11 @@ bool D3dDevice::wait_own() {
 
 void D3dDevice::begin_own() {
     if (stuck_) throw std::runtime_error("our own D3D12 queue did not finish its last list");
-    own_m_.lock();
+    std::unique_lock l(own_m_);
     check(ca_->Reset(), "CommandAllocator::Reset");
     check(own_->Reset(ca_, nullptr), "CommandList::Reset");
     bind(own_, kOwnSlot);
+    l.release();   // submit_own() unlocks
 }
 
 void D3dDevice::submit_own() {
@@ -1086,6 +1087,7 @@ void D3dDevice::copy_textures_to_buffer(const TexCopy* c, uint32_t n, const Buff
     cl_->ResourceBarrier(UINT(bar.size()), bar.data());
     for (uint32_t i = 0; i < n; ++i) {
         D3D12_RESOURCE_DESC rd = c[i].tex->GetDesc();
+        rd.Alignment = 0;   // GetCopyableFootprints refuses USE_TIGHT_ALIGNMENT with an alignment
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
         dev_->GetCopyableFootprints(&rd, 0, 1, c[i].off, &fp, nullptr, nullptr, nullptr);
         fp.Footprint.RowPitch = c[i].pitch;

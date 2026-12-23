@@ -39,6 +39,7 @@
 #include <thread>
 #include <vector>
 
+#include "guide_case.hpp"
 #include "opennr_rr_api.h"
 
 namespace {
@@ -403,6 +404,7 @@ int wmain(int argc, wchar_t** argv) {
                             VK_FORMAT_R16_SFLOAT,          VK_FORMAT_R32_SFLOAT,     VK_FORMAT_R16G16_SFLOAT,  VK_FORMAT_R16_SFLOAT};
         const uint32_t bpps[8] = {8, 4, 4, 8, 2, 4, 4, 2};
         const VkImageLayout read = general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        const GuideCase gc(RW, RH);
         Img tex[8];
         for (int i = 0; i < 8; ++i) {
             VkFormat f = fmts[i];
@@ -413,9 +415,19 @@ int wmain(int argc, wchar_t** argv) {
                 u |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
                 rest = general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
             }
-            tex[i] = make_img(RW, RH, f, bpps[i], u, rest);
+            tex[i] = make_img(gc.tw(i, RW), gc.th(i, RH), f, bpps[i], u, rest);
         }
         Img out = make_img(OW, OH, VK_FORMAT_R16G16B16A16_SFLOAT, 8, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_GENERAL);
+        // ONR_VALIDATE_SMALL=1 / 0: as opennr_rr_validate, black optional guides of 1x1 / of the render size
+        const int tiny = getenv("ONR_VALIDATE_SMALL") ? atoi(getenv("ONR_VALIDATE_SMALL")) : -1;
+        const int small_at = getenv("ONR_VALIDATE_SMALL_AT") ? atoi(getenv("ONR_VALIDATE_SMALL_AT")) : -1;
+        int bad_guide = -1;
+        bool dots_clear = false;
+        Img dot[3];
+        if (tiny >= 0 || small_at >= 0) {
+            const VkFormat df[3] = {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16_SFLOAT, VK_FORMAT_R16G16_SFLOAT};
+            for (int i = 0; i < 3; ++i) dot[i] = make_img(tiny ? 1 : RW, tiny ? 1 : RH, df[i], 8, VK_IMAGE_USAGE_SAMPLED_BIT, read);
+        }
         const VkDeviceSize up_stride = VkDeviceSize(RW) * RH * 8;
         Buf up = make_buf(up_stride * 8, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
         Buf rb = make_buf(VkDeviceSize(OW) * OH * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
@@ -467,6 +479,8 @@ int wmain(int argc, wchar_t** argv) {
         // the images into their resting layouts
         begin();
         for (auto& t : tex) barrier(cb, t, VK_IMAGE_LAYOUT_UNDEFINED, t.layout);
+        for (auto& t : dot)
+            if (t.img) barrier(cb, t, VK_IMAGE_LAYOUT_UNDEFINED, t.layout);
         barrier(cb, out, VK_IMAGE_LAYOUT_UNDEFINED, out.layout);
         submit_wait();
 
@@ -624,11 +638,24 @@ int wmain(int argc, wchar_t** argv) {
                 VkBufferCopy bc{0, 0, 256ull << 20};
                 for (int i = 0; i < load; ++i) vkCmdCopyBuffer(cb, lsrc.buf, ldst.buf, 1, &bc);
             }
+            if (dot[0].img && !std::exchange(dots_clear, true))
+                for (auto& t : dot) {
+                    const VkClearColorValue black{};
+                    const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                    barrier(cb, t, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                    vkCmdClearColorImage(cb, t.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
+                    barrier(cb, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, t.layout);
+                }
             for (int i = 0; i < 8 && upload_guides; ++i) {
                 wchar_t p[MAX_PATH];
                 swprintf_s(p, L"%s\\%s\\%04d.raw", scene.c_str(), dirs[i], f);
                 auto d = read_file(p);
-                memcpy(static_cast<uint8_t*>(up.map) + up_stride * i, d.data(), std::min<size_t>(d.size(), size_t(up_stride)));
+                const uint32_t tw = gc.tw(i, RW), th = gc.th(i, RH);
+                if (!gc.on) memcpy(static_cast<uint8_t*>(up.map) + up_stride * i, d.data(), std::min<size_t>(d.size(), size_t(up_stride)));
+                else
+                    for (uint32_t y = 0; y < th; ++y)
+                        for (uint32_t x = 0; x < tw; ++x)
+                            gc.texel(i, x, y, reinterpret_cast<const uint8_t*>(d.data()), RW, bpps[i], static_cast<uint8_t*>(up.map) + up_stride * i + (size_t(y) * tw + x) * bpps[i]);
                 if (poison) {
                     // the top quarter as a sky a game may hand over: depth 0 (reversed-Z far), zero normals and
                     // albedos, and a sprinkle of inf / NaN in the colour and the motion
@@ -645,7 +672,7 @@ int wmain(int argc, wchar_t** argv) {
                 VkBufferImageCopy r{};
                 r.bufferOffset = up_stride * i;
                 r.imageSubresource = {tex[i].copy_aspect, 0, 0, 1};
-                r.imageExtent = {RW, RH, 1};
+                r.imageExtent = {tw, th, 1};
                 vkCmdCopyBufferToImage(cb, up.buf, tex[i].img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
                 barrier(cb, tex[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, tex[i].layout);
             }
@@ -665,7 +692,7 @@ int wmain(int argc, wchar_t** argv) {
             if (!rst.empty() && rst[0] != 0) fr.flags |= ONR_RR_FRAME_RESET;
             OnrRrTexture* t[8] = {&fr.color, &fr.diffuse_albedo, &fr.specular_albedo, &fr.normals, &fr.roughness, &fr.depth, &fr.motion,
                                   &fr.specular_hit_distance};
-            for (int i = 0; i < 8; ++i) *t[i] = OnrRrTexture{&tex[i].desc, uint32_t(tex[i].layout), 0, 0};
+            for (int i = 0; i < 8; ++i) *t[i] = OnrRrTexture{&tex[i].desc, uint32_t(tex[i].layout), gc.ox(i), gc.oy(i)};
             fr.output = OnrRrTexture{&out.desc, uint32_t(out.layout), 0, 0};
             if (getenv("ONR_VALIDATE_TL")) fr.transparency_layer = fr.color;
             // the extra guides as opennr_rr_validate gives them (SSS, reflection MVs, colour before transparency, DoF)
@@ -673,6 +700,33 @@ int wmain(int argc, wchar_t** argv) {
             if (getenv("ONR_VALIDATE_SMV")) fr.specular_motion = fr.motion;
             if (getenv("ONR_VALIDATE_CBT")) fr.color_before_transparency = fr.color;
             if (getenv("ONR_VALIDATE_DOF")) fr.depth_of_field_guide = *t[4];
+            if (tiny >= 0) {
+                const std::pair<OnrRrTexture*, int> o[] = {{&fr.roughness, 1}, {&fr.specular_hit_distance, 1}, {&fr.disocclusion_mask, 1},
+                    {&fr.sss_guide, 1}, {&fr.responsivity_mask, 1}, {&fr.color_before_transparency, 0}, {&fr.depth_of_field_guide, 1},
+                    {&fr.specular_motion, 2}, {&fr.transparency_opacity, 0}, {&fr.transparency_layer, 0}};
+                for (auto& [g, d] : o)
+                    if (g != &fr.transparency_layer || !getenv("ONR_VALIDATE_TL"))
+                        *g = OnrRrTexture{&dot[d].desc, uint32_t(dot[d].layout), 0, 0};
+            }
+            if (const int k = bad_guide; k >= 0) {
+                OnrRrTexture* r6[6] = {&fr.color, &fr.diffuse_albedo, &fr.specular_albedo, &fr.normals, &fr.depth, &fr.motion};
+                if (k < 6) r6[k]->resource = &dot[k == 4 ? 1 : k == 5 ? 2 : 0].desc;
+                else k & 1 ? r6[k - 6]->x = 1 : r6[k - 6]->y = 1;
+            }
+            // ONR_VALIDATE_LOST_BUSY=n: every recording slot taken by lists that never run, then frame n asks for a reset and gets
+            // ONR_RR_BUSY; the next output must be that of =-n, where frame n does not ask and frame n + 1 does
+            const int lost = getenv("ONR_VALIDATE_LOST_BUSY") ? atoi(getenv("ONR_VALIDATE_LOST_BUSY")) : 0;
+            if (lost && f == std::abs(lost)) {
+                for (int k = 0; k < 64; ++k)
+                    if (a5.RecordVk(ctx, &fr, cb)) throw std::runtime_error("RecordVk (slots)");
+                if (lost > 0) fr.flags |= ONR_RR_FRAME_RESET;
+                const int32_t rc = a5.RecordVk(ctx, &fr, cb);
+                if (rc != ONR_RR_BUSY) throw std::runtime_error("the 65th list got " + std::to_string(rc) + ", not BUSY");
+                vk_check(vkEndCommandBuffer(cb), "vkEndCommandBuffer");
+                printf("frame %d: BUSY\n", f);
+                return;
+            }
+            if (lost < 0 && f == 1 - lost) fr.flags |= ONR_RR_FRAME_RESET;
             vkCmdResetQueryPool(cb, qp, 0, 2);
             vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, qp, 0);
             if (a5.RecordVk(ctx, &fr, cb)) {
@@ -725,6 +779,14 @@ int wmain(int argc, wchar_t** argv) {
                 }
             });
         }
+        // the readback's hash, and whether every channel is finite
+        auto out_hash = [&](bool& finite) {
+            const uint16_t* m = static_cast<const uint16_t*>(rb.map);
+            uint64_t h = 1469598103934665603ull;
+            finite = true;
+            for (size_t i = 0; i < size_t(OW) * OH * 4; ++i) h = (h ^ m[i]) * 1099511628211ull, finite = finite && (m[i] & 0x7C00) != 0x7C00;
+            return h;
+        };
         for (;;) {
             run_frame(0, true);
             api.GetInfo(ctx, &info);
@@ -741,6 +803,22 @@ int wmain(int argc, wchar_t** argv) {
             printf("second feature created (%ux%u -> %ux%u, compute queue, %s)\n", RW2, RH2, OW2, OH2,
                    expect_second_network ? "network" : "scaled colour");
         }
+        if (tiny == 1) {
+            bool ok = true;
+            for (bad_guide = 0; bad_guide < 12; ++bad_guide) {
+                const uint32_t before = info.frames;
+                run_frame(0, true);
+                bool fin;
+                const uint64_t h = out_hash(fin);
+                api.GetInfo(ctx, &info);
+                const bool good = fin && info.frames == before + 1 && info.state == ONR_RR_STATE_READY;
+                printf("required guide %d %s: %016llx -> %s\n", bad_guide % 6, bad_guide < 6 ? "1x1" : "one texel off", (unsigned long long)h, good ? "OK" : "FAIL");
+                ok = ok && good;
+            }
+            bad_guide = -1;
+            if (!ok) return 1;
+        }
+        if (tiny >= 0) for (int k = 0; k < (tiny ? 1 : 13); ++k) run_frame(0, true);
         printf("frame  PSNR dB  equal %%   GPU ms (ingest + network + pack)  output hash\n");
         const bool no_ref = (frames == L"-");
         int bad = 0;
@@ -748,6 +826,7 @@ int wmain(int argc, wchar_t** argv) {
         for (int f = 0; f < nframes; ++f) {
             if (fast_flip && set_fast && f % fast_flip == 0) set_fast(ctx, (f / fast_flip) % 2 == 0 ? fast_level : 0);
             if (f == fast_at && set_fast) set_fast(ctx, fast_level);
+            bad_guide = f == small_at ? 5 : -1;
             if (f) run_frame(f, true);
             if (f == fast_at && get_fast) {
                 const auto w0 = std::chrono::steady_clock::now();

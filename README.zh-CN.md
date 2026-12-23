@@ -9,7 +9,7 @@ OpenRR 在 AMD Radeon RX 9000 系列显卡（RDNA4）上运行 NVIDIA DLSS Ray R
 [OpenNR 的 OptiScaler 分支](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler) 中：游戏请求 DLSS Ray
 Reconstruction 时，由 OptiScaler 把画面交给 OpenRR。RX 7000 系列显卡和 RDNA3 / RDNA 3.5 核显为实验性支持。
 
-**状态：** 0.2.1，2026-12-21 发布。通过 Proton 运行的 Linux 为实验性支持。
+**状态：** 0.2.2，2026-12-23 发布。通过 Proton 运行的 Linux 为实验性支持。
 
 Copyright (c) 2026 Matheus Ferreira de Souza。许可证：GPL-3.0-or-later；0.1.7 及更早版本为 MIT（见[许可证](#许可证)）。
 

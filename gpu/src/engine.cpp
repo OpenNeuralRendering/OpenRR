@@ -610,7 +610,10 @@ void Engine::resize(I2 render, I2 output, I2 max_render) {
         }
         struct BatchScope {
             Gpu* d;
-            ~BatchScope() { if (d) d->end_batch(); }
+            ~BatchScope() {
+                if (!d) return;
+                try { d->end_batch(); } catch (...) {}   // an exception is on its way already
+            }
         } batch{dev_};
         dev_->begin_batch();
         if (fast_) {

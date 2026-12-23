@@ -98,6 +98,8 @@ std::string basename_of(const std::string& p) {
 
 std::mutex g_cfg_mutex;
 std::optional<FileStamp> g_cfg_stamp;
+std::optional<FileStamp> g_cfg_bad_stamp;   // a file refused as a write in progress, and when it was first seen
+ULONGLONG g_cfg_bad_ms = 0;
 bool g_cfg_initialized = false;
 ULONGLONG g_cfg_checked_ms = 0;
 bool g_cfg_dirty = true;
@@ -176,7 +178,7 @@ const char kDefaultIni[] =
 
 enum class LoadStatus { Ok, ReadFailed, TransientInvalid };
 
-LoadStatus load_file_checked(const std::string& path, Config& out, bool strict_syntax) {
+LoadStatus load_file_checked(const std::string& path, Config& out, bool strict_syntax, int* bad_line = nullptr) {
     Config c{};
     // Share read-only so concurrent non-atomic editor writes fail closed instead of returning a truncated prefix.
     const HANDLE h = openrr::u8::create_file(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
@@ -198,11 +200,14 @@ LoadStatus load_file_checked(const std::string& path, Config& out, bool strict_s
         for (unsigned char ch : raw) {
             if (!std::isspace(ch)) { has_any_non_ws = true; break; }
         }
+        int line = 0;
+        if (bad_line) *bad_line = 0;
         if (!has_any_non_ws) return LoadStatus::TransientInvalid;
         for (size_t at = 0; at < raw.size();) {
             const size_t eol = raw.find('\n', at);
             std::string t = raw.substr(at, eol == std::string::npos ? std::string::npos : eol - at);
             at = eol == std::string::npos ? raw.size() : eol + 1;
+            if (++line; bad_line) *bad_line = line;
             openrr::u8::strip_ini_comment(t);
             t = trim(t);
             if (t.empty()) continue;
@@ -398,8 +403,20 @@ Config current_config() {
         const bool was_init = g_cfg_initialized;
         Config next_cfg{};
         if (st) {
-            // Keep the last good config on a locked file or an empty/malformed write in progress.
-            if (load_file_checked(path, next_cfg, /*strict_syntax=*/was_init) != LoadStatus::Ok) return g_cfg;
+            // Keep the last good config on a locked file or an empty/malformed write in progress. The same malformed file
+            // 500 ms later is no write in progress: it is read as at startup, without its bad lines.
+            int line = 0;
+            LoadStatus status = load_file_checked(path, next_cfg, /*strict_syntax=*/was_init, &line);
+            if (status == LoadStatus::TransientInvalid) {
+                if (st != g_cfg_bad_stamp) g_cfg_bad_stamp = st, g_cfg_bad_ms = now;
+                if (now - g_cfg_bad_ms < 500) return g_cfg;
+                status = load_file_checked(path, next_cfg, /*strict_syntax=*/false);
+                if (status == LoadStatus::Ok) {
+                    if (line) log("[openrr] %s: line %d is not a [section] or key = value; malformed lines are ignored", basename_of(path).c_str(), line);
+                    else log("[openrr] %s is empty: defaults", basename_of(path).c_str());
+                }
+            }
+            if (status != LoadStatus::Ok) return g_cfg;
         }
         const std::string diff = was_init ? describe_effective_diff(prev_cfg, next_cfg) : std::string();
         g_cfg = std::move(next_cfg);

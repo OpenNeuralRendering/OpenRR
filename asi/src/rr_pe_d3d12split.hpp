@@ -42,7 +42,7 @@ inline bool is_untracked_reset_reason(const std::string& why) {
     return why.find("next Reset (its state is not known yet)") != std::string::npos ||
            why.find("before this point") != std::string::npos;
 }
-// The cut is off for good in this process (a class could not be hooked, or a cut list was reset unexecuted):
+// The cut is off for good in this process (a class could not be hooked, or a cut list ran on a queue without our hook):
 // prepare() never succeeds again. False while a refusal is only this list's or this moment's.
 bool disabled();
 

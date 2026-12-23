@@ -8,7 +8,7 @@ RX 9000 (RDNA4), com kernels escritos do zero. É o runtime de Ray Reconstructio
 Reconstruction, o OptiScaler entrega o quadro ao OpenRR. Placas RX 7000 e gráficos integrados RDNA3 / RDNA 3.5 são
 experimentais.
 
-**Estado:** 0.2.1, lançado em 21/12/2026. O Linux pelo Proton é experimental.
+**Estado:** 0.2.2, lançado em 23/12/2026. O Linux pelo Proton é experimental.
 
 Copyright (c) 2026 Matheus Ferreira de Souza. Licença: GPL-3.0-or-later; a 0.1.7 e as anteriores são MIT (veja
 [Licença](#licença)).
