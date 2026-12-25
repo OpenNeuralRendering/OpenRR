@@ -892,6 +892,7 @@ int wmain(int argc, wchar_t** argv) {
         uint32_t main_logged = 0;
         int jobs_left = 0, jobs_known = 0, jobs_lost = 0;   // ONR_VALIDATE_JOBS
         uint32_t last_backend = ONR_RR_BACKEND_VULKAN;
+        void* late_job = nullptr;
         auto run_frame = [&](int f, bool upload_guides = true) {
             // guides into the textures
             if (upload_guides && !re9 && getenv("ONR_VALIDATE_RETEX")) retex();
@@ -1048,9 +1049,15 @@ int wmain(int argc, wchar_t** argv) {
             // ONR_VALIDATE_DM_INVERT=1: the mask read as 1 - mask (the host's diagnostic switch)
             // ONR_VALIDATE_LOST=n (Vulkan backend): frame n asks for a reset and its list is thrown away (Cancel); the next one's
             // output must be that of =-n, where frame n goes without asking and frame n + 1 asks. ONR_VALIDATE_LOST_JOBS=1: not
-            // cancelled, but the oldest of 65 jobs
+            // cancelled, but the oldest of 65 jobs. ONR_VALIDATE_LOST_LATE=1: frame n + 1 asks too, and n is cancelled after it: the
+            // hashes of =-n, where n does not ask. ONR_VALIDATE_LOST_HOP=1 (loop or display, any backend): n ends at the denoised
+            // image and is cancelled after its network ran; =2 (D3D12 backend) its RecordPost comes back BUSY, no list run.
+            // ONR_VALIDATE_LOST_REFUSED=1 (any backend): n is refused for its output rectangle
+            const bool lost_late = getenv("ONR_VALIDATE_LOST_LATE") != nullptr, lost_hop = getenv("ONR_VALIDATE_LOST_HOP") != nullptr;
             const int lost = getenv("ONR_VALIDATE_LOST") ? atoi(getenv("ONR_VALIDATE_LOST")) : 0;
             if (lost && f == (lost > 0 ? lost : 1 - lost)) fr.flags |= ONR_RR_FRAME_RESET;
+            if (lost_late && f == lost + 1) fr.flags |= ONR_RR_FRAME_RESET;
+            if (late_job && f == std::abs(lost) + 2) api.Cancel(ctx, std::exchange(late_job, nullptr));
             if (getenv("ONR_VALIDATE_DM_INVERT")) fr.flags |= ONR_RR_FRAME_DM_INVERT;
             if (getenv("ONR_VALIDATE_DM_CLAMP")) fr.flags |= ONR_RR_FRAME_DM_CLAMP;
             if (getenv("ONR_VALIDATE_SSS_CLAMP")) fr.flags |= ONR_RR_FRAME_SSS_CLAMP;
@@ -1106,6 +1113,14 @@ int wmain(int argc, wchar_t** argv) {
             } else {
                 last_backend = now;
             }
+            if (getenv("ONR_VALIDATE_LOST_REFUSED") && lost && f == std::abs(lost)) {
+                fr.output.x = 1u << 20;
+                const int32_t rc = now == ONR_RR_BACKEND_D3D12 ? a4.Record(ctx, &fr, cl[0], 0, nullptr, &job) : api.RecordInputs(ctx, &fr, cl[0], &job);
+                printf("frame %d: refused, rc %d\n", f, rc);
+                if (!rc) throw std::runtime_error("the frame was not refused");
+                hr_check(cl[0]->Close(), "Close (refused)");
+                return;
+            }
             if (now == ONR_RR_BACKEND_D3D12) {
                 // the whole frame on the game's list; a hop stops at the image, the host's list, the rest on the second list
                 OnrRrDenoisedImage im{sizeof im};
@@ -1128,6 +1143,27 @@ int wmain(int argc, wchar_t** argv) {
                 }
                 cl[0]->EndQuery(ph, D3D12_QUERY_TYPE_TIMESTAMP, 1);
                 hr_check(cl[0]->Close(), "Close (first list)");
+                if (lost_hop && lost && f == std::abs(lost)) {
+                    reset_pair(al[1], cl[1]);
+                    if (!job) throw std::runtime_error("ONR_VALIDATE_LOST_HOP needs loop or display");
+                    if (atoi(getenv("ONR_VALIDATE_LOST_HOP")) == 2) {
+                        fr.flags &= ~uint32_t(ONR_RR_FRAME_RESET);
+                        void* none = nullptr;
+                        int n = 0;
+                        while (n < 200 && !a4.Record(ctx, &fr, cl[1], 0, nullptr, &none)) ++n;
+                        const int32_t rc = a4.RecordPost(ctx, job, cl[1], 0);
+                        printf("frame %d: %d lists more, RecordPost rc %d\n", f, n, rc);
+                        if (rc != ONR_RR_BUSY) throw std::runtime_error("RecordPost was not BUSY");
+                        hr_check(cl[1]->Close(), "Close (busy)");
+                        return;
+                    }
+                    hr_check(cl[1]->Close(), "Close (cancelled)");
+                    ID3D12CommandList* first = cl[0];
+                    q->ExecuteCommandLists(1, &first);
+                    wait_gpu();
+                    api.Cancel(ctx, job);
+                    return;
+                }
                 if (jobs_left) {
                     if (!job) throw std::runtime_error("ONR_VALIDATE_JOBS needs loop or display");
                     ++(a2.PrepareDenoised(ctx, job, ONR_RR_EDIT_OFF, &im) ? jobs_lost : jobs_known);
@@ -1191,8 +1227,9 @@ int wmain(int argc, wchar_t** argv) {
                 api.GetLastError(err, sizeof err);
                 throw std::runtime_error(std::string("RecordInputs: ") + err);
             }
-            if (lost && f == std::abs(lost)) {
-                if (!getenv("ONR_VALIDATE_LOST_JOBS")) api.Cancel(ctx, job);
+            if (lost && f == std::abs(lost) && !lost_hop) {
+                if (lost_late) late_job = job;
+                else if (!getenv("ONR_VALIDATE_LOST_JOBS")) api.Cancel(ctx, job);
                 else {
                     fr.flags &= ~uint32_t(ONR_RR_FRAME_RESET);
                     for (int k = 0; k < 64; ++k)
@@ -1242,6 +1279,12 @@ int wmain(int argc, wchar_t** argv) {
                 if (a2.EnqueueNetwork(ctx, job, q, &exported)) {
                     api.GetLastError(err, sizeof err);
                     throw std::runtime_error(std::string("EnqueueNetwork: ") + err);
+                }
+                if (lost_hop && lost && f == std::abs(lost)) {
+                    if (!exported) throw std::runtime_error("ONR_VALIDATE_LOST_HOP needs loop or display");
+                    wait_gpu();
+                    api.Cancel(ctx, job);
+                    return;
                 }
                 if (exported && im.buffer) {
                     if ((sharpen > 0 || hop_dump || edit_files) && !half) {

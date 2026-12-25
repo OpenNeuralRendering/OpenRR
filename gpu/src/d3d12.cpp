@@ -1316,7 +1316,7 @@ Kernel D3dDevice::load(const std::string& spv_path, uint32_t subgroup) {
     }
     // the C = 160 levels run fewer windows than there are CUs: WGP mode gives each workgroup all four SIMDs of a WGP, same code
     // (not on the RX 7000 set: measured there in CU mode)
-    if (std::filesystem::path(spv_path).stem().string().find("160_256") != std::string::npos && spv_path.find("-gfx11") == std::string::npos) {
+    if (stem.find("160_256") != std::string::npos && spv_path.find("-gfx11") == std::string::npos) {
         const uint8_t* key = reinterpret_cast<const uint8_t*>("\xa9.wgp_mode");
         auto it = std::search(patched.begin(), patched.end(), key, key + 10);
         if (it != patched.end() && it[10] == 0xc2) it[10] = 0xc3;
@@ -1338,7 +1338,7 @@ Kernel D3dDevice::load(const std::string& spv_path, uint32_t subgroup) {
         if (FAILED(x->CreateComputePipelineState(&info, &d, IID_PPV_ARGS(&pso))) || !pso) pso = nullptr, ++plain_;
     }
     if (!pso) check(x->CreateComputePipelineFromElf(&info, IID_PPV_ARGS(&pso)), "CreateComputePipelineFromElf");
-    pso->SetName(std::filesystem::path(spv_path).stem().wstring().c_str());
+    pso->SetName(u8_to_path(stem).c_str());
     k.pso = pso;
     if (stem == "clear_range" && !clear_range_.pso && pso) {
         pso->AddRef();

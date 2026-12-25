@@ -554,6 +554,7 @@ struct Ctx {
     Buffer out16;
     I2 guide_size{};
     uint64_t seq = 0, frames = 0;
+    uint64_t reset_seq = 0;            // the last frame planned with a reset
     float gpu_last = 0;
     std::vector<float> gpu_hist;
     float gpu_raw_last = 0;
@@ -570,7 +571,7 @@ struct Ctx {
     int logged_more = -1;              // the V4 guides' presence (and the hit distance's absence) last logged
     bool logged_ray = false;
     uint32_t logged_small = 0;         // the guides (bit = slot) logged as smaller than what is read of them
-    bool reset_lost = false;           // a frame that asked for a reset was cancelled (its list never ran)
+    bool reset_lost = false;           // a reset asked for by a frame that went unfinished
     GuideStats stats[2];               // disocclusion mask, SSS guide
     std::shared_ptr<std::atomic<bool>> stats_busy = std::make_shared<std::atomic<bool>>(false);   // a summing thread runs
     std::thread stats_thread;
@@ -1612,6 +1613,10 @@ bool prepare_network(Ctx* c, Gpu& d, I2 render, bool colour_only, F&& idle) {
     if (network && (c->engine.render().x != render.x || c->engine.render().y != render.y || c->engine.output().x != c->out_size.x ||
                     c->engine.output().y != c->out_size.y)) {
         idle();
+        // past the create's render size (dynamic resolution): room to go on, so that the next steps do not reallocate too
+        if (render.x > c->max_render.x || render.y > c->max_render.y)
+            c->max_render = {std::max(c->max_render.x, std::min(c->out_size.x, render.x * 5 / 4)),
+                             std::max(c->max_render.y, std::min(c->out_size.y, render.y * 5 / 4))};
         c->engine.resize(render, c->out_size, {std::max(render.x, c->max_render.x), std::max(render.y, c->max_render.y)});
         const bool skip_prealloc_out16 = ((c->use_d3d && c->direct_ok) || (c->vk_host && c->vk_direct_out_ok)) &&
                                          c->engine.output_image_ok();
@@ -2564,6 +2569,7 @@ int32_t plan_output(Ctx* c, const OnrRrFrame* f, Job& j, UINT64& obytes) {
 int32_t plan_job(Ctx* c, const OnrRrFrame* f, std::unique_ptr<Job>& j, D3D12_PLACED_SUBRESOURCE_FOOTPRINT* fp, UINT64& off, UINT64& obytes) {
     j = std::make_unique<Job>();
     j->seq = ++c->seq;
+    c->reset_lost |= (f->flags & ONR_RR_FRAME_RESET) != 0;   // taken below: a frame refused here leaves it
     memcpy(&j->f, f, std::min<size_t>(f->size, sizeof(OnrRrFrame)));
     j->f.size = sizeof(OnrRrFrame);
     // a host from before the V4 tail gave the layer's opacity knowing it was not read: it stays unread
@@ -2648,7 +2654,6 @@ int32_t plan_job(Ctx* c, const OnrRrFrame* f, std::unique_ptr<Job>& j, D3D12_PLA
         const UINT64 total = cp.padded ? UINT64(cp.pitch) * cp.rows : fc.total;
         off = (fp[i].Offset + total + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1) & ~UINT64(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1);
     }
-    if (std::exchange(c->reset_lost, false)) j->f.flags |= ONR_RR_FRAME_RESET;
     if (int(j->in[G_TL].present) != c->logged_tl) {
         c->logged_tl = int(j->in[G_TL].present);
         if (j->in[G_TL].present) {
@@ -2688,11 +2693,17 @@ int32_t plan_job(Ctx* c, const OnrRrFrame* f, std::unique_ptr<Job>& j, D3D12_PLA
               more & 64 ? "absent (the reflections take the pixel's motion vector)" : "given",
               narrow ? "; the 64-byte record kernels are missing, the mask and the depth of field guide are left out" : "");
     }
-    return plan_output(c, f, *j, obytes);
+    if (int32_t rc = plan_output(c, f, *j, obytes)) return rc;
+    if (std::exchange(c->reset_lost, false)) j->f.flags |= ONR_RR_FRAME_RESET;
+    if (j->f.flags & ONR_RR_FRAME_RESET) c->reset_seq = j->seq;
+    return ONR_RR_OK;
 }
 
-// a frame that goes without its lists having run: its reset is the next frame's
-void lose_reset(Ctx* c, const Job& j) { c->reset_lost |= (j.f.flags & ONR_RR_FRAME_RESET) != 0; }
+// a frame that goes unfinished, its network or its post not run (each has a history): its reset is the next frame's, unless
+// one after it asked again
+void lose_reset(Ctx* c, const Job& j) {
+    if ((j.f.flags & ONR_RR_FRAME_RESET) && !j.enqueued && j.seq >= c->reset_seq) c->reset_lost = true;
+}
 
 // the job into the context's map. Past 64 the oldest go: jobs the host neither finished nor cancelled (they own no GPU
 // memory the context does not keep itself: input, output, image, retired)
@@ -2714,10 +2725,10 @@ int32_t RecordInputs(void* ctx, const OnrRrFrame* f, void* list, void** job) {
     auto* cl = static_cast<ID3D12GraphicsCommandList*>(list);
     if (c->use_d3d) return fail(ONR_RR_UNSUPPORTED, "RecordInputs: the D3D12 backend runs, use Record");
     if (c->vk_host) return fail(ONR_RR_UNSUPPORTED, c->vkd3d ? "RecordInputs: vkd3d-proton interop runs, use Record" : "RecordInputs: the Vulkan host backend runs, use RecordVk");
+    std::lock_guard l(c->m);
+    std::unique_ptr<Job> j;
     try {
-        std::lock_guard l(c->m);
         if (c->state == ONR_RR_STATE_FAILED) return fail(ONR_RR_FAILED, c->message);
-        std::unique_ptr<Job> j;
         UINT64 off = 0, obytes = 0;
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp[G_COUNT]{};
         if (int32_t rc = plan_job(c, f, j, fp, off, obytes)) return rc;
@@ -2784,6 +2795,7 @@ int32_t RecordInputs(void* ctx, const OnrRrFrame* f, void* list, void** job) {
         return ONR_RR_OK;
     } catch (const std::exception& e) {
         g_log("RecordInputs: %s", e.what());
+        if (j) lose_reset(c, *j);
         return fail(ONR_RR_FAILED, e.what());
     }
 }
@@ -3989,6 +4001,7 @@ int32_t RecordPost(void* ctx, void* job, void* list, uint32_t format) {
         }
         if (c->vkd3d) {
             rc = record_post_vkd3d(c, j, list, tf);
+            if (rc) lose_reset(c, j);
             c->jobs.erase(it);
             return rc;
         }
@@ -3999,6 +4012,7 @@ int32_t RecordPost(void* ctx, void* job, void* list, uint32_t format) {
             static std::atomic<bool> said_post_full{false};
             if (!said_post_full.exchange(true, std::memory_order_relaxed))
                 g_log("RecordPost: all D3D12 recording slots are in flight; skipping this frame (output not written)");
+            lose_reset(c, j);
             c->jobs.erase(it);
             return ONR_RR_BUSY;
         }

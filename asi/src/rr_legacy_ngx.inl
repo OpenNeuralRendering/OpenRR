@@ -220,7 +220,7 @@ bool legacy_hook(const char* name, void* detour, void** real, bool required = fa
         HMODULE owner = nullptr;
         if (next && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                       reinterpret_cast<LPCWSTR>(next), &owner)) {
-            auto base = std::filesystem::path(openrr::u8::module_file(owner)).filename().string();
+            auto base = openrr::u8::text(openrr::u8::path(openrr::u8::module_file(owner)).filename());
             for (char& c : base) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
             if (base.starts_with("dlssnr-amd") && base.ends_with(".asi")) {
                 const auto b = reinterpret_cast<uintptr_t>(owner);

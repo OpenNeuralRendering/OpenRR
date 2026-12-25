@@ -9,7 +9,7 @@ OpenRR 在 AMD Radeon RX 9000 系列显卡（RDNA4）上运行 NVIDIA DLSS Ray R
 [OpenNR 的 OptiScaler 分支](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler) 中：游戏请求 DLSS Ray
 Reconstruction 时，由 OptiScaler 把画面交给 OpenRR。RX 7000 系列显卡和 RDNA3 / RDNA 3.5 核显为实验性支持。
 
-**状态：** 0.2.2，2026-12-23 发布。通过 Proton 运行的 Linux 为实验性支持。
+**状态：** 0.2.3，2026-12-24 发布。通过 Proton 运行的 Linux 为实验性支持。
 
 Copyright (c) 2026 Matheus Ferreira de Souza。许可证：GPL-3.0-or-later；0.1.7 及更早版本为 MIT（见[许可证](#许可证)）。
 
@@ -163,6 +163,8 @@ Copyright (c) 2026 Matheus Ferreira de Souza。
 从 0.1.7 之后的版本起，OpenRR 是自由软件，采用 GNU 通用公共许可证第 3 版或（由你选择）任何更新的版本
 （GPL-3.0-or-later）。完整文本见 [`LICENSE`](LICENSE)。第三方部分保留各自的许可证，列于
 [`THIRD_PARTY.md`](THIRD_PARTY.md)。
+
+mochizuki0323 与 TheAutomatic 也可以按 MIT 许可证使用本代码：见 [`MIT-PERMISSION.md`](MIT-PERMISSION.md)。
 
 OpenRR 0.1.0 至 0.1.7 以 MIT 许可证发布，并继续适用 MIT 许可证。
 

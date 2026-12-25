@@ -8,7 +8,7 @@ RX 9000 (RDNA4), com kernels escritos do zero. É o runtime de Ray Reconstructio
 Reconstruction, o OptiScaler entrega o quadro ao OpenRR. Placas RX 7000 e gráficos integrados RDNA3 / RDNA 3.5 são
 experimentais.
 
-**Estado:** 0.2.2, lançado em 23/12/2026. O Linux pelo Proton é experimental.
+**Estado:** 0.2.3, lançado em 24/12/2026. O Linux pelo Proton é experimental.
 
 Copyright (c) 2026 Matheus Ferreira de Souza. Licença: GPL-3.0-or-later; a 0.1.7 e as anteriores são MIT (veja
 [Licença](#licença)).
@@ -177,6 +177,8 @@ Copyright (c) 2026 Matheus Ferreira de Souza.
 A partir da versão seguinte à 0.1.7, o OpenRR é software livre sob a GNU General Public License, versão 3 ou (a seu
 critério) qualquer versão posterior (GPL-3.0-or-later). O texto completo está em [`LICENSE`](LICENSE). As partes de
 terceiros seguem as próprias licenças, listadas em [`THIRD_PARTY.md`](THIRD_PARTY.md).
+
+mochizuki0323 e TheAutomatic também podem usar este código sob a licença MIT: veja [`MIT-PERMISSION.md`](MIT-PERMISSION.md).
 
 O OpenRR da 0.1.0 à 0.1.7 saiu sob a licença MIT e continua sob ela.
 

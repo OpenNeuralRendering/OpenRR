@@ -8,7 +8,7 @@ inside the [OpenNR OptiScaler fork](https://github.com/MatheusFerreiraS/OpenNR-O
 Ray Reconstruction, OptiScaler hands the frame to OpenRR. RX 7000 cards and RDNA3 / RDNA 3.5 graphics are
 experimental.
 
-**Status:** 0.2.2, released on 2026-12-23. Linux through Proton is experimental.
+**Status:** 0.2.3, released on 2026-12-24. Linux through Proton is experimental.
 
 Copyright (c) 2026 Matheus Ferreira de Souza. License: GPL-3.0-or-later; 0.1.7 and earlier are MIT (see
 [License](#license)).
@@ -176,6 +176,8 @@ Copyright (c) 2026 Matheus Ferreira de Souza.
 From the version after 0.1.7 on, OpenRR is free software under the GNU General Public License, version 3 or (at your
 option) any later version (GPL-3.0-or-later). The full text is in [`LICENSE`](LICENSE). Third-party parts keep their
 own licenses, listed in [`THIRD_PARTY.md`](THIRD_PARTY.md).
+
+mochizuki0323 and TheAutomatic may also use this code under the MIT License: see [`MIT-PERMISSION.md`](MIT-PERMISSION.md).
 
 OpenRR 0.1.0 to 0.1.7 were released under the MIT License and stay under it.
 

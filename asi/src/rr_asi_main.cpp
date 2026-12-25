@@ -2208,6 +2208,14 @@ bool fill_d3d12_frame(RrContext& ctx, const NgxParams& params, OnrRrFrame& frame
         return false;
     }
 
+    // dynamic resolution past the size the game created with (DLSS takes any up to the output's)
+    unsigned int sub_w = 0, sub_h = 0;
+    if (params.Get(ngxkey::renderW, &sub_w) == kNgxOk && params.Get(ngxkey::renderH, &sub_h) == kNgxOk &&
+        (sub_w > ctx.max_render_w || sub_h > ctx.max_render_h) && sub_w <= ctx.output_w && sub_h <= ctx.output_h) {
+        const D3D12_RESOURCE_DESC cd = static_cast<ID3D12Resource*>(frame.color.resource)->GetDesc();
+        if (sub_w <= cd.Width && sub_h <= cd.Height) frame.render_width = sub_w, frame.render_height = sub_h;
+    }
+
     if (!ctx.guides_logged) {
         ctx.guides_logged = true;
         log("[openrr] guides diffuse_albedo=%d specular_albedo=%d normals=%d roughness=%d hit=%d dir_hit=%d(not read) tl=%d tl_op=%d tl_mv=%d dm=%d sss=%d resp=%d cbt=%d dof=%d smv=%d",
@@ -2746,7 +2754,8 @@ NgxResult create_d3d12_rr(ID3D12GraphicsCommandList* cmd, NgxFeature feature,
     if (rc != ONR_RR_OK || !ctx->runtime_ctx) {
         const std::string err = runtime_last_error();
         log("[openrr] D3D12 Create failed (rc=%d): %s", rc, err.c_str());
-        block_session("Create failed: " + err);
+        // E_OUTOFMEMORY is of the moment, not of the session
+        if (err.find("(0x8007000e)") == std::string::npos) block_session("Create failed: " + err);
         return kNgxFailUnableToInitializeFeature;
     }
     struct CreateCleanup {
