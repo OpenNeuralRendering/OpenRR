@@ -35,6 +35,7 @@ def main():
         native = pick(lambda r: r['precision'] == 'native')
         cmd = [sys.executable, 'asi/build/build_aco_records.py', '--target', target, '--out', str(out), str(spv),
                '--toolchain', str(TOOLS/'toolchain.json'), '--capture', str(TOOLS/'aco_capture'),
+               '--capture-dir', str(out.with_name(out.name + '-capture')/target),   # OUT_ACO ships
                '--precision', opt['precision'], '--matrix-loads', opt['matrix_loads'],
                # without a native kernel the split would fall back to "every *_lt / *_lx is native"
                *(['--precision-split', '--precision-native-only', *native] if native else []),

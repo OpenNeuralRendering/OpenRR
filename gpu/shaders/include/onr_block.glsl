@@ -245,6 +245,12 @@ layout(push_constant, scalar) uniform P {
     F16x4Buf tile;       // DEC_HEAD (runtime path): the post's per-pixel tile (post_tile.comp) when non-zero
 #endif
 } pc;
+// linear index of the window: enc0 / enc1 / dec1 / dec0 past 65535 windows are dispatched as rows of nwx (engine.cpp grid)
+#if ENC_C <= 64
+#define WID int(gl_WorkGroupID.y * uint(pc.nwx) + gl_WorkGroupID.x)
+#else
+#define WID int(gl_WorkGroupID.x)
+#endif
 #if DEC_HEAD
 #include "onr_post.glsl"
 #endif
@@ -619,7 +625,7 @@ ACC bias_acc(F16Buf b, uint n0) {
 #include "onr_block_fast.glsl"
 #else
 void main() {
-    ivec2 win = ivec2(int(gl_WorkGroupID.x) % pc.nwx, int(gl_WorkGroupID.x) / pc.nwx);
+    ivec2 win = ivec2(WID % pc.nwx, WID / pc.nwx);
     uint lid = gl_LocalInvocationIndex;
     float16_t ls1 = uint16BitsToFloat16(uint16_t(pc.ls & 0xffffu));
     float16_t ls2 = uint16BitsToFloat16(uint16_t(pc.ls >> 16));

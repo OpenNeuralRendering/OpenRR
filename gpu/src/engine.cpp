@@ -110,7 +110,11 @@ std::vector<float> value_tables() {
 
 I2 half_up(I2 s) { return {(s.x + 1) / 2, (s.y + 1) / 2}; }
 I2 shr(I2 s, int l) { return {s.x >> l, s.y >> l}; }
-uint32_t windows(const EncBlockPC& b) { return uint32_t(b.nwx * ((b.size.y + b.shift.y + 7) / 8)); }
+// D3D12 takes at most 65535 groups per dimension: past that, ny rows of nx groups. The
+// kernels of levels 0 and 1 put the linear index together (onr_block.glsl WID, enc0_attr.comp); level 2 gets there past
+// 67 million render pixels only
+I2 grid(int nx, int ny) { return nx * ny > 65535 ? I2{nx, ny} : I2{nx * ny, 1}; }
+I2 windows(const EncBlockPC& b) { return grid(b.nwx, (b.size.y + b.shift.y + 7) / 8); }
 
 }  // namespace
 
@@ -847,7 +851,8 @@ void Engine::record_net(const EngineFrame& f, const Guides& g, uint64_t dfn_out,
     const bool reset_k32 = reset && pair_e8 && !wide && lk_->has(k32_k) && !f.sss && !f.color_before_transparency && !f.depth_of_field && !f.responsivity;
     if (reset_k32) a.hist_off |= 4u;
     const uint32_t attr_wg = attr_kernel.local_size_x ? attr_kernel.local_size_x : 64u;
-    d.dispatch(attr_kernel, &a, sizeof a, div_up(uint32_t(pad_.x * pad_.y), attr_wg), 1);
+    const I2 attr_g = grid(pad_.x * 8 / int(attr_wg), pad_.y / 8);
+    d.dispatch(attr_kernel, &a, sizeof a, attr_g.x, attr_g.y);
     d.barrier();
     if (cap_.enabled) {
         const Buffer& cap_attr_src = (wide && !pair_e8) ? attr_wide_ : attr_;
@@ -864,7 +869,8 @@ void Engine::record_net(const EngineFrame& f, const Guides& g, uint64_t dfn_out,
         e.s = EncStagePC{block_pc(s, b, 0, enc_l_[0].tensor.addr, pad_, sh_enc), b.dfn_w.addr, b.dfn_b.addr, embed_w_.addr, embed_b_.addr,
                          img_.addr, enc_l_[0].dfn.addr, enc_l_[0].dfn_pool.addr, 0, s.s_dfn, I2{}};
         e.attr = (wide && !pair_e8) ? attr_wide_.addr : attr_.addr, e.lut = lut_.addr, e.frame8 = uint32_t(frame_ % 8), e.img_h = f.render.y, e.img_w = f.render.x;
-        d.dispatch((pair_lite ? *lk_ : K)[reset_k32 ? k32_k : stage_k], &e, sizeof e, windows(e.s.b), 1);
+        const I2 g0 = windows(e.s.b);
+        d.dispatch((pair_lite ? *lk_ : K)[reset_k32 ? k32_k : stage_k], &e, sizeof e, g0.x, g0.y);
         d.barrier();
     }
     // enc1..enc5

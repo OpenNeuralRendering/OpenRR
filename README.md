@@ -2,13 +2,22 @@
 
 English | [Português (Brasil)](README.pt-BR.md) | [简体中文](README.zh-CN.md)
 
+> **This project has ended.** The last version is 0.2.4, released in December 2026. It still works and can still be
+> downloaded, but nobody maintains it: there will be no fixes and no support for new drivers or games, and issues and
+> pull requests may get no answer.
+>
+> The code is free software under GPL-3.0-or-later. Forks are welcome: keep the license and the credits, and use a name of your
+> own. Start with [BUILDING.md](BUILDING.md).
+> See also [known issues](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler/blob/dlss-neural-rendering/KNOWN-ISSUES.md)
+> and [future drivers](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler/blob/dlss-neural-rendering/FUTURE-DRIVERS.md).
+
 OpenRR runs NVIDIA's DLSS Ray Reconstruction network (`nvngx_dlssd.dll` 310.9.1, preset F) on AMD Radeon RX 9000
 cards (RDNA4), with kernels written from scratch. It is the Ray Reconstruction runtime of the OpenNR project and runs
 inside the [OpenNR OptiScaler fork](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler): when a game asks for DLSS
 Ray Reconstruction, OptiScaler hands the frame to OpenRR. RX 7000 cards and RDNA3 / RDNA 3.5 graphics are
 experimental.
 
-**Status:** 0.2.3, released on 2026-12-24. Linux through Proton is experimental.
+**Status:** 0.2.4, the last version, December 2026. Linux through Proton is experimental.
 
 Copyright (c) 2026 Matheus Ferreira de Souza. License: GPL-3.0-or-later; 0.1.7 and earlier are MIT (see
 [License](#license)).
@@ -19,7 +28,8 @@ Discord: <https://discord.gg/2Tvt9KNWTt> · Ko-fi: <https://ko-fi.com/T6T213OVFE
 
 - **Card**: an RX 9000 card (RDNA4). RX 7000 cards and RDNA3 / RDNA 3.5 graphics (Radeon 780M, 890M, 8060S) are
   experimental, with kernels built for RDNA3. Other cards are not supported yet.
-- **Driver**: a current AMD Adrenalin driver. No minimum version is set yet. On Linux, Mesa's RADV: see
+- **Driver**: AMD Adrenalin 26.11.2 or newer. For drivers newer
+  than this version, see [FUTURE-DRIVERS.md](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler/blob/dlss-neural-rendering/FUTURE-DRIVERS.md). On Linux, Mesa's RADV: see
   [OpenNR on Linux](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler/blob/dlss-neural-rendering/docs/LINUX.md).
 - **Game**: a D3D12 or Vulkan game that uses DLSS Ray Reconstruction.
 - **NVIDIA's file**: `nvngx_dlssd.dll` 310.7.128, 310.9.0, 310.9.1 or 310.9.16. OpenRR builds its weights from this
@@ -104,7 +114,10 @@ and the Great Circle (Vulkan).
 
 ## Building
 
-Needs Visual Studio 2026 (MSVC), CMake 3.24 or newer and the Vulkan SDK (for `glslangValidator`).
+[BUILDING.md](BUILDING.md) has every option, the other kernel sets and the tests. [DEVELOPMENT.md](DEVELOPMENT.md) explains the code, for
+anyone who wants to continue it.
+
+Needs Visual Studio 2026 (MSVC), CMake 3.24 or newer, Python 3 and the Vulkan SDK (for `glslangValidator` and `dxc`).
 
 ```
 cmake -S gpu -B build -G "Visual Studio 18 2026" -A x64

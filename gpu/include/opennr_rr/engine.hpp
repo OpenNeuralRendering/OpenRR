@@ -206,8 +206,8 @@ private:
     void upload_stage(const StageWeights& s, StageBufs& b, bool pack_fp8);
     EncBlockPC block_pc(const StageWeights& s, const StageBufs& b, uint64_t x, uint64_t y, I2 size, I2 shift) const;
     std::string sfx() const { return fast_ ? "_f" : ""; }
-    void run(Gpu& d, const std::string& n, const void* pc, uint32_t size, uint32_t groups) const {
-        (frame_lite_ && lk_->has(n) ? *lk_ : *k_).run(d, n, pc, size, groups);
+    void run(Gpu& d, const std::string& n, const void* pc, uint32_t size, I2 groups) const {
+        (frame_lite_ && lk_->has(n) ? *lk_ : *k_).run(d, n, pc, size, groups.x, groups.y);
     }
 
     Gpu* dev_ = nullptr;

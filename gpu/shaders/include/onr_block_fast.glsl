@@ -569,7 +569,7 @@ f16vec2 gelu2_(f16vec2 x) {
 #include "onr_flow.glsl"
 void block_main(ivec2 win);
 void main() {
-    ivec2 win = ivec2(int(gl_WorkGroupID.x) % pc.nwx, int(gl_WorkGroupID.x) / pc.nwx);
+    ivec2 win = ivec2(WID % pc.nwx, WID / pc.nwx);
     flow_wait(win);
     block_main(win);
     flow_signal(win);
@@ -577,7 +577,7 @@ void main() {
 void block_main(ivec2 win) {
 #else
 void main() {
-    ivec2 win = ivec2(int(gl_WorkGroupID.x) % pc.nwx, int(gl_WorkGroupID.x) / pc.nwx);
+    ivec2 win = ivec2(WID % pc.nwx, WID / pc.nwx);
 #endif
 #if DEC_HEAD
     // the head writes rows below out_h only: a window of padding rows has nothing to do

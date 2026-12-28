@@ -97,9 +97,9 @@ void main() {
 #if ENC_EMBED
     // enc0 walks the grid backwards: it starts on the attribute rows enc0_attr wrote last (still in the MALL), and
     // enc1, walking forwards, starts on the rows enc0 wrote last
-    int wid_ = pc.nwx * ((pc.size.y + pc.shift.y + 7) / 8) - 1 - int(gl_WorkGroupID.x);
+    int wid_ = pc.nwx * ((pc.size.y + pc.shift.y + 7) / 8) - 1 - WID;
 #else
-    int wid_ = int(gl_WorkGroupID.x);
+    int wid_ = WID;
 #endif
     ivec2 win = ivec2(wid_ % pc.nwx, wid_ / pc.nwx);
 #if DEC_HEAD

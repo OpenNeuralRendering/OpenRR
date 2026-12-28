@@ -507,7 +507,7 @@ void main() {
 #if defined(LT_ATTR_LDS_D9) && defined(ATTR64)
     int W = pc.pad.x;
     uint nwx = uint(W) >> ATTR_TILE_W_LOG2;
-    uint wid = gl_WorkGroupID.x;
+    uint wid = gl_WorkGroupID.y * nwx + gl_WorkGroupID.x;   // y: rows of tiles, past 65535 groups (engine.cpp grid)
     uint tx = wid % nwx;
     uint ty = wid / nwx;
     if (ty * ATTR_TILE_H >= uint(pc.pad.y)) return;
@@ -525,8 +525,8 @@ void main() {
     int bx0_ = min(sx0_, sx1_);
     int by0_ = min(sy0_, sy1_);
 #else
-    uint gid = gl_GlobalInvocationID.x;
     int W = pc.pad.x;
+    uint gid = gl_WorkGroupID.y * uint(W * 8) + gl_GlobalInvocationID.x;   // y: rows of 8 lines, past 65535 groups (engine.cpp grid)
     if (gid >= uint(W * pc.pad.y)) return;
     ivec2 X = ivec2(int(gid) % W, int(gid) / W);
 #endif

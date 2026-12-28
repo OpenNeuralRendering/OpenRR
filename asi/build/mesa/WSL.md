@@ -58,7 +58,8 @@ byte for byte; it exits 1 when one differs. An unchanged kernel must come out id
 new record under its new SPIR-V hash; `~/orr/aco` then replaces the package's `aco` folder and
 `python tools/check_aco_set.py <opennr-rr folder>` confirms every kernel of `shaders-aco` has its record. A kernel
 with a new name has no policy in the reference: capture it with `build_aco_records.py` directly, options as in
-`build_asi.sh`. The complete package route is still `OPENRR_BUILD_ACO=1 bash asi/build/build_asi.sh`.
+`build_asi.sh`. `build_asi.sh` itself no longer builds the
+plugin (MinGW-w64 has no `d3dkmthk.h`): use CMake with `-DONR_ASI=ON`.
 
 What does not reproduce is each manifest's `fingerprint`: it hashes the capture binaries and the toolchain file,
 paths included. The records, their SHA-256 and every per-record field of the manifests do.

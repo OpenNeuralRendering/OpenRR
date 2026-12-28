@@ -82,6 +82,7 @@ public:
     // ELFs taken from the cache / built since init
     uint32_t cache_hits() const { return hits_; }
     uint32_t cache_misses() const { return misses_; }
+    const std::wstring& cache_dir() const { return cache_; }   // this GPU's and driver's
     void set_compiler(bool aco, bool strict = false);
     void set_compiler_log(std::function<void(const std::string&)> log) { compiler_log_ = std::move(log); }
 

@@ -42,6 +42,8 @@
 #include "opennr_rr/engine.hpp"
 #include "opennr_rr/gpu_arch.hpp"
 #include "opennr_rr_api.h"
+#include "../../gpu/src/rr_pal_binary.hpp"
+#include "../../gpu/src/selftest_mark.hpp"
 #include "vk_host.hpp"
 #include "aco_runtime_trace.hpp"
 #ifdef ONR_RR_STATIC
@@ -67,8 +69,27 @@ inline bool flow_env_enabled() {
     return e && strcmp(e, "0") != 0;
 }
 
+// No memory is of the moment (another program, a level loading), not of the session: the hosts look for this start.
+std::string memory_first(const std::string& what) {
+    static constexpr const char* kCodes[] = {"(0x8007000e)", "failed (-1)", "failed (-2)", "bad allocation"};
+    if (what.rfind(ONR_RR_OUT_OF_MEMORY, 0) != 0)
+        for (const char* code : kCodes)
+            if (what.find(code) != std::string::npos) return ONR_RR_OUT_OF_MEMORY + what;
+    return what;
+}
+
+void check_hr(HRESULT hr, const char* what) {
+    char b[200];
+    snprintf(b, sizeof b, "%s failed (0x%08lx)", what, static_cast<unsigned long>(hr));
+    if (FAILED(hr)) throw std::runtime_error(b);
+}
+
+void check_vk(VkResult r, const char* what) {
+    if (r != VK_SUCCESS) throw std::runtime_error(std::string(what) + " failed (" + std::to_string(int(r)) + ")");
+}
+
 int32_t fail(int32_t code, const std::string& what) {
-    std::snprintf(t_error, sizeof(t_error), "%s", what.c_str());
+    std::snprintf(t_error, sizeof(t_error), "%s", memory_first(what).c_str());
     return code;
 }
 
@@ -288,9 +309,9 @@ struct SharedBuffer {
         rd.SampleDesc.Count = 1;
         rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         HRESULT hr = d->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&res));
-        if (FAILED(hr)) throw std::runtime_error("shared buffer: CreateCommittedResource 0x" + std::to_string(unsigned(hr)));
+        check_hr(hr, "shared buffer: CreateCommittedResource");
         hr = d->CreateSharedHandle(res, nullptr, GENERIC_ALL, nullptr, &handle);
-        if (FAILED(hr)) throw std::runtime_error("shared buffer: CreateSharedHandle 0x" + std::to_string(unsigned(hr)));
+        check_hr(hr, "shared buffer: CreateSharedHandle");
         size = rd.Width;
     }
 
@@ -302,7 +323,7 @@ struct SharedBuffer {
         bi.size = size;
         bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-        if (vkCreateBuffer(dev.vk(), &bi, nullptr, &buf) != VK_SUCCESS) throw std::runtime_error("vkCreateBuffer (shared)");
+        check_vk(vkCreateBuffer(dev.vk(), &bi, nullptr, &buf), "vkCreateBuffer (shared)");
         VkMemoryRequirements req;
         vkGetBufferMemoryRequirements(dev.vk(), buf, &req);
         VkMemoryWin32HandlePropertiesKHR props{VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR};
@@ -319,7 +340,7 @@ struct SharedBuffer {
         D3D12_RESOURCE_DESC rd = res->GetDesc();
         ai.allocationSize = std::max<UINT64>(req.size, d->GetResourceAllocationInfo(0, 1, &rd).SizeInBytes);
         ai.memoryTypeIndex = dev.mem_type_index(req.memoryTypeBits & props.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(dev.vk(), &ai, nullptr, &mem) != VK_SUCCESS) throw std::runtime_error("import of a D3D12 buffer");
+        check_vk(vkAllocateMemory(dev.vk(), &ai, nullptr, &mem), "import of a D3D12 buffer");
         vkBindBufferMemory(dev.vk(), buf, mem, 0);
         VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
         da.buffer = buf;
@@ -626,8 +647,8 @@ struct Ctx {
     int logged_paths = -1;
 
     void set_message(const std::string& s) {
-        message = s;
-        g_log("%s", s.c_str());
+        message = memory_first(s);
+        g_log("%s", message.c_str());
     }
 };
 
@@ -722,6 +743,41 @@ const char* active_compiler_label(const Ctx* c) {
     return (c->aco || (!c->use_d3d && c->dev.info().is_radv)) ? "ACO" : "LLPC";
 }
 
+// the GPU or its device went with it: nothing else is tried
+bool d3d_gone(const Ctx* c, const char* why) {
+    return (c->d3d && FAILED(c->d3d->GetDeviceRemovedReason())) || strstr(why, "did not finish");
+}
+
+// A driver this build does not know (other PAL metadata, an ELF or a record it refuses, no AMD extension) leaves D3D12
+// or the ACO records for what the driver compiles itself. Not without memory, nor for a driver too old, which is told to
+// the user.
+bool try_safer(const Ctx* c, const char* why) {
+    return !c->quit && !d3d_gone(c, why) && !strstr(why, pal::kOldDriver) && memory_first(why).rfind(ONR_RR_OUT_OF_MEMORY, 0) != 0;
+}
+
+// the default kernels through the driver's compiler from now on; returns what without format_pipeline_error's header,
+// which the menus' short lines have no room for
+std::string leave_aco(Ctx* c, const std::string& what, bool vulkan) {
+    const size_t p = what.rfind("]: ");
+    const std::string why = p == std::string::npos ? what : what.substr(p + 3), first = c->aco ? why : c->compiler_why;
+    if (c->aco) c->compiler_choice = ONR_RR_COMPILER_LLPC;
+    resolve_compiler(c, vulkan);
+    if (!c->aco) c->compiler_why = first;
+    return why;
+}
+
+void load_vk_utility(Ctx* c, const char* backend, const std::vector<std::string>& names) {
+    try {
+        load_named(c, c->kern, c->dev, backend, "utility", names);
+    } catch (const std::exception& e) {
+        if (!c->aco || !try_safer(c, e.what())) throw;
+        g_log("the ACO kernels are not usable here, the driver's compiler from now on: %s", e.what());
+        c->kern.unload(c->dev);
+        leave_aco(c, e.what(), true);
+        load_named(c, c->kern, c->dev, backend, "utility", names);
+    }
+}
+
 void build_network(Ctx* c) {
     try {
         if (!c->weights_ok) {
@@ -757,7 +813,19 @@ void build_network(Ctx* c) {
         if (c->use_d3d) {
             const uint32_t h0 = c->dx->cache_hits(), m0 = c->dx->cache_misses();
             try {
-                load_d3d_net_all(k);
+                bool again = false;
+                try {
+                    load_d3d_net_all(k);
+                } catch (const std::exception& e) {
+                    if (!c->aco_strict || c->engine_ready || !try_safer(c, e.what())) throw;
+                    std::lock_guard l(c->m);
+                    k.unload(*c->dx);
+                    g_log("the ACO kernels are not usable here, the driver's compiler from now on: %s", e.what());
+                    leave_aco(c, e.what(), false);
+                    c->dx->set_llpc_loads(true);
+                    again = true;
+                }
+                if (again) load_d3d_net_all(k);
                 g_log("network kernels ready on D3D12 (%zu pipelines: %u ELFs from the cache, %u built%s, compiler=%s) in %.1f s",
                       names.size(), c->dx->cache_hits() - h0, c->dx->cache_misses() - m0,
                       c->dx->plain_psos() ? (", " + std::to_string(c->dx->plain_psos()) + " PSOs without root signature").c_str() : "",
@@ -774,9 +842,8 @@ void build_network(Ctx* c) {
                 c->use_d3d = false;
                 c->sampler_ok = true;
                 c->last_fallback_sampler.clear();
-                c->d3d_message = std::string("a network kernel did not build on D3D12: ") + e.what();
-                g_log("D3D12 backend off, Vulkan from now on: %s", c->d3d_message.c_str());
-                resolve_compiler(c, true);
+                g_log("D3D12 backend off, Vulkan from now on: a network kernel did not build on D3D12: %s", e.what());
+                c->d3d_message = leave_aco(c, e.what(), true);
                 t0 = std::chrono::steady_clock::now();
             }
         }
@@ -787,13 +854,16 @@ void build_network(Ctx* c) {
                 {
                     std::lock_guard l(c->m);
                     k.unload(c->dev);
-                    if (!radv_aco_set(c)) throw;
-                    c->aco_set = false;
-                    c->compiler_why = e.what();
+                    if (c->aco && try_safer(c, e.what())) {
+                        leave_aco(c, e.what(), true);
+                    } else if (radv_aco_set(c)) {
+                        c->aco_set = false;
+                        c->compiler_why = e.what();
+                        c->shader_dir = c->data_dir + L"\\shaders";
+                        c->dev.set_radv_aco_set(false);
+                    } else throw;
                 }
                 g_log("the ACO set did not load, the default kernels from now on: %s", e.what());
-                c->shader_dir = c->data_dir + L"\\shaders";
-                c->dev.set_radv_aco_set(false);
                 load_vk_net_all(c, k, names);
             }
             g_log("network kernels ready (%zu pipelines: %u from .nrb cache, %u built, compiler=%s) in %.1f s",
@@ -966,7 +1036,7 @@ void build_lite(Ctx* c) {
                     c->engine.set_lite(nullptr);
                     c->engine.set_lite_on(false);
                     c->engine.set_deep_on(false);
-                    if (c->aco_strict) {
+                    if (c->aco_strict && !try_safer(c, lx_err.c_str())) {
                         c->state = ONR_RR_STATE_FAILED;
                         fail_msg = lx_err;
                         c->set_message(fail_msg);
@@ -1002,7 +1072,7 @@ void build_lite(Ctx* c) {
             c->lx_built = false;
             c->lx_failed = true;
             c->lx_error = e.what();
-            if (c->aco_strict) {
+            if (c->aco_strict && !try_safer(c, e.what())) {   // the Legacy kernels go on
                 c->state = ONR_RR_STATE_FAILED;
                 c->set_message(e.what());
             }
@@ -2087,8 +2157,7 @@ void create_vk_host(Ctx* c, const HostDevice& h) {
     std::string direct_label;
     parse_vk_direct_env(c->vk_direct_in_req, c->vk_direct_out_req, direct_label);
     const bool try_direct_vk = c->vk_direct_in_req || c->vk_direct_out_req;
-    load_named(c, c->kern, c->dev, "vulkan-host", "utility", {"ingest", "pack", "selftest"});
-    load_named(c, c->kern, c->dev, "vulkan-host", "sampler", {"selftest_tex"});
+    load_vk_utility(c, "vulkan-host", {"ingest", "pack", "selftest", "selftest_tex"});
     try {
         vk_selftest(c);
     } catch (const std::exception& e) {
@@ -2246,6 +2315,10 @@ int32_t Create(const OnrRrCreateInfo* in, void** out) {
             if (const char* e = getenv("ONR_RR_BACKEND"))
                 choice = !_stricmp(e, "vulkan") ? ONR_RR_BACKEND_CHOICE_VULKAN : !_stricmp(e, "d3d12") ? ONR_RR_BACKEND_CHOICE_D3D12 : choice;
         }
+        if (driver_path("safe")) {
+            choice = ONR_RR_BACKEND_CHOICE_VULKAN, c->compiler_choice = ONR_RR_COMPILER_LLPC;
+            c->d3d_message = "OPENNR_DRIVER_PATH=safe";
+        }
         std::wstring dir = module_dir();
         g_log.open(in->log_path ? std::wstring(in->log_path) : dir + L"\\opennr_rr.log", g_live.load() == 1);
         if (!vkd) {
@@ -2306,23 +2379,29 @@ int32_t Create(const OnrRrCreateInfo* in, void** out) {
         // D3D12 backend: only for a host that knows Record (ABI 4 sets the choice), and only after its self-test
         if (choice != ONR_RR_BACKEND_CHOICE_VULKAN) {
             try {
-                d3d_setup(c);
+                try {
+                    d3d_setup(c);
+                } catch (const std::exception& e) {
+                    if (!c->aco_strict || !strstr(e.what(), "required ACO") || !try_safer(c, e.what())) throw;
+                    g_log("the ACO kernels are not usable here: %s", e.what());
+                    leave_aco(c, e.what(), false);
+                    d3d_setup(c);
+                }
                 c->use_d3d = true;
                 g_log("backend: D3D12 (%s), kernels recorded into the game's command list; ELF cache %s", choice == ONR_RR_BACKEND_CHOICE_D3D12 ? "asked for" : "auto",
                       utf8(c->cache_dir).c_str());
             } catch (const std::exception& e) {
-                if (c->aco_strict || choice == ONR_RR_BACKEND_CHOICE_D3D12) throw;
+                if ((c->aco_strict && !try_safer(c, e.what())) || choice == ONR_RR_BACKEND_CHOICE_D3D12) throw;
                 c->sampler_ok = true;
                 c->last_fallback_sampler.clear();
-                c->d3d_message = e.what();
-                g_log("backend: Vulkan, the D3D12 path is not usable here: %s", e.what());
-                resolve_compiler(c, true);
+                g_log("backend: Vulkan, slower, the D3D12 path is not usable here: %s", e.what());
+                c->d3d_message = leave_aco(c, e.what(), true);
             }
         } else {
             g_log("backend: Vulkan (%s)", in->size > ONR_RR_CREATE_INFO_SIZE_V1 ? "asked for" : "host without the backend choice");
         }
         if (!c->use_d3d) {
-            load_named(c, c->kern, c->dev, "vulkan-bridge", "utility", {"ingest", "pack"});
+            load_vk_utility(c, "vulkan-bridge", {"ingest", "pack"});
         }
         c->toVk.create(c->d3d, c->dev, c->fn);
         c->fromVk.create(c->d3d, c->dev, c->fn);
@@ -2350,7 +2429,13 @@ int32_t Create(const OnrRrCreateInfo* in, void** out) {
         return ONR_RR_OK;
     } catch (const std::exception& e) {
         g_log("create failed: %s", e.what());
+        const std::string driver = c->dev.info().driver_info;
         destroy_ctx(c);
+        if (strstr(e.what(), pal::kOldDriver)) {
+            char b[200];
+            snprintf(b, sizeof b, ONR_RR_OLD_DRIVER, driver.substr(0, driver.find(" (")).c_str());
+            return fail(ONR_RR_UNSUPPORTED, b);
+        }
         return fail(ONR_RR_FAILED, e.what());
     }
 }
@@ -2971,15 +3056,15 @@ VkDirectCheck vk_check_direct(Ctx* c, bool check_in, bool check_out) {
         ici.tiling = VK_IMAGE_TILING_OPTIMAL;
         ici.usage = usage;
         ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (vkCreateImage(d.vk(), &ici, nullptr, &t.img) != VK_SUCCESS) throw std::runtime_error("vkCreateImage");
+        check_vk(vkCreateImage(d.vk(), &ici, nullptr, &t.img), "vkCreateImage");
         VkMemoryRequirements req{};
         vkGetImageMemoryRequirements(d.vk(), t.img, &req);
         VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         mai.allocationSize = req.size;
         mai.memoryTypeIndex = d.mem_type_index(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(d.vk(), &mai, nullptr, &t.mem) != VK_SUCCESS) {
+        if (const VkResult r = vkAllocateMemory(d.vk(), &mai, nullptr, &t.mem); r != VK_SUCCESS) {
             destroy_temp(t);
-            throw std::runtime_error("vkAllocateMemory");
+            check_vk(r, "vkAllocateMemory");
         }
         if (vkBindImageMemory(d.vk(), t.img, t.mem, 0) != VK_SUCCESS) {
             destroy_temp(t);
@@ -3459,12 +3544,18 @@ void d3d_setup(Ctx* c) {
     // the PSOs with our root signature (D3dDevice::load) when the self-test passes that way, else all of them again without
     dx->set_rs_pso(!getenv("ONR_ELF_ONLY"));   // tests, A/B
     std::string plain = dx->rs_pso() ? "" : "ONR_ELF_ONLY", direct;
+    SelfTestMark mark(dx->cache_dir(), c->d3d);
+    if (mark.left) {
+        g_log("to try the D3D12 self-test again delete %s", utf8(mark.run.wstring()).c_str());
+        throw std::runtime_error("the D3D12 self-test never ended on this driver");
+    }
     for (;;) try {
         direct.clear();
         self_test(c, *dx, direct);
         break;
     } catch (const std::exception& e) {
-        if (!dx->rs_pso()) throw;
+        mark.stuck = d3d_gone(c, e.what());
+        if (mark.stuck || !dx->rs_pso()) throw;
         plain = e.what();
         c->dkern.unload(*dx);
         dx->set_rs_pso(false);
@@ -3496,6 +3587,7 @@ void d3d_setup(Ctx* c) {
     if (c->sampler_ok) g_log("D3D12 backend: the post samples its history through the sampler, as on Vulkan (check passed)");
     else g_log("D3D12 backend: the post blends its history by hand (%s)", why.c_str());
     unload.d = nullptr;
+    mark.passed = true;
     c->dx = std::move(dx);
 }
 
@@ -4567,8 +4659,8 @@ void vkd3d_image(Ctx* c, UINT64 n) {
     D3D12_RESOURCE_DESC rd{D3D12_RESOURCE_DIMENSION_BUFFER, 0, n, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
     ID3D12Resource* r = nullptr;
-    if (FAILED(c->d3d->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&r))))
-        throw std::runtime_error("vkd3d-proton: the denoised image's buffer was not made");
+    check_hr(c->d3d->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&r)),
+             "vkd3d-proton: the denoised image's buffer");
     UINT64 handle = 0, off = 0;
     if (FAILED(x.vi->GetVulkanResourceInfo1(r, &handle, &off, nullptr)) || !handle) {
         r->Release();
@@ -4906,7 +4998,7 @@ extern "C" int32_t OnrRrSetFastMode(void* context, int32_t on) {
             c->engine.set_lite(nullptr);
             c->engine.set_lite_on(false);
             c->engine.set_deep_on(false);
-            if (c->aco_strict && c->state != ONR_RR_STATE_FAILED) {
+            if (c->aco_strict && !try_safer(c, c->lx_error.c_str()) && c->state != ONR_RR_STATE_FAILED) {
                 c->state = ONR_RR_STATE_FAILED;
                 c->set_message(c->lx_error);
             }

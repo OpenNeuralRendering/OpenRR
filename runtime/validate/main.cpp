@@ -42,6 +42,19 @@
 
 namespace {
 
+// ONR_VALIDATE_NO_AMD_EXT=1: the runtime finds no AmdExtD3DCreateInterface, as with a driver that dropped it
+FARPROC WINAPI proc_no_amd_ext(HMODULE m, LPCSTR n) {
+    return HIWORD(n) && !strcmp(n, "AmdExtD3DCreateInterface") ? nullptr : GetProcAddress(m, n);
+}
+void hide_amd_ext(HMODULE dll) {
+    auto* b = reinterpret_cast<uint8_t*>(dll);
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(b + reinterpret_cast<IMAGE_DOS_HEADER*>(b)->e_lfanew);
+    const auto& iat = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IAT];
+    const FARPROC real = GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetProcAddress");
+    for (auto* p = reinterpret_cast<FARPROC*>(b + iat.VirtualAddress); p < reinterpret_cast<FARPROC*>(b + iat.VirtualAddress + iat.Size); ++p)
+        if (DWORD old; *p == real && VirtualProtect(p, sizeof *p, PAGE_READWRITE, &old)) *p = reinterpret_cast<FARPROC>(proc_no_amd_ext);
+}
+
 // never destroyed: the debug layer still calls back (live objects) while the DLLs unload
 std::map<std::string, int>& g_dbg = *new std::map<std::string, int>;
 std::mutex& g_dbg_m = *new std::mutex;
@@ -251,6 +264,7 @@ int wmain(int argc, wchar_t** argv) {
 
         HMODULE dll = LoadLibraryW(argv[1]);
         if (!dll) throw std::runtime_error("cannot load the runtime DLL");
+        if (getenv("ONR_VALIDATE_NO_AMD_EXT")) hide_amd_ext(dll);
         if (auto vk_load = reinterpret_cast<void(*)()>(GetProcAddress(dll, "rr_vk_load"))) vk_load();
         auto get = reinterpret_cast<PFN_OnrRrGetApi>(GetProcAddress(dll, "OnrRrGetApi"));
         OnrRrApi4 a4{};

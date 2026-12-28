@@ -377,8 +377,8 @@ float16_t A[48];
 #endif
 
 void main() {
-    uint gid = gl_GlobalInvocationID.x;
     int W = pc.pad.x;
+    uint gid = gl_WorkGroupID.y * uint(W * 8) + gl_GlobalInvocationID.x;   // y: rows of 8 lines, past 65535 groups (engine.cpp grid)
     if (gid >= uint(W * pc.pad.y)) return;
     ivec2 X = ivec2(int(gid) % W, int(gid) / W);
     float expo = pc.expo.v[0];

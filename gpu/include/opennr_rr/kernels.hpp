@@ -140,7 +140,7 @@ public:
     void enc_qv_fp8(Gpu& d, const EncQvFp8PC& p, uint32_t windows) const;
     void enc_stage(Gpu& d, const EncStagePC& p, uint32_t windows, int C, int X, int Co) const;
     bool has(const std::string& n) const { return k_.count(n) != 0; }
-    void run(Gpu& d, const std::string& n, const void* pc, uint32_t size, uint32_t groups) const;
+    void run(Gpu& d, const std::string& n, const void* pc, uint32_t size, uint32_t groups, uint32_t rows = 1) const;
 
 private:
     friend struct EngineTestAccess;

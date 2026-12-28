@@ -239,13 +239,6 @@ int prepare(VkPhysicalDevice phys, const VkDeviceCreateInfo* in, VkDeviceCreateI
             return -1;
         }
 
-    const bool need_aco = !tid.is_radv && ((onr::arch::aco_target_for_mach(tid.elf_mach) != nullptr) ||
-                          (tid.arch == onr::arch::GpuArch::Rdna4) || need_f8 || use_f8);
-    if (need_aco && !(has_pbin_ext && pbin_feat.pipelineBinaries && m5_cap)) {
-        why = "the RDNA4 GPU / driver lacks VK_KHR_pipeline_binary or maintenance5 required for ACO";
-        return -1;
-    }
-
     // Validate caller pNext chain for cycles (by node pointer) and duplicate sTypes where Vulkan requires uniqueness.
     // Vulkan VUID-VkDeviceCreateInfo-sType-unique explicitly permits repeated VkDevicePrivateDataCreateInfo and
     // VkDeviceDeviceMemoryReportCreateInfoEXT structures in VkDeviceCreateInfo::pNext.

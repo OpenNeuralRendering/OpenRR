@@ -38,6 +38,20 @@ void patch_committed(ID3D12Device* d) {
     *slot = reinterpret_cast<void*>(&committed);
     VirtualProtect(slot, sizeof *slot, old, &old);
 }
+// the same for the Vulkan bridge ([OpenNR-RR] backend=vulkan): vkAllocateMemory answers VK_ERROR_OUT_OF_DEVICE_MEMORY
+void vulkan_memory(bool refused) {
+    const HMODULE m = LoadLibraryW(L"vulkan-1.dll");
+    void* f = m ? reinterpret_cast<void*>(GetProcAddress(m, "vkAllocateMemory")) : nullptr;
+    if (!f) return;
+    static unsigned char saved[6];
+    static const unsigned char kRefuse[6] = {0xb8, 0xfe, 0xff, 0xff, 0xff, 0xc3};   // mov eax, -2; ret
+    if (refused) memcpy(saved, f, sizeof saved);
+    DWORD old = 0;
+    VirtualProtect(f, sizeof saved, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(f, refused ? kRefuse : saved, sizeof saved);
+    VirtualProtect(f, sizeof saved, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), f, sizeof saved);
+}
 
 void check(HRESULT hr, const char* what) {
     if (SUCCEEDED(hr)) return;
@@ -204,18 +218,25 @@ int main(int argc, char** argv) {
         p.Set("PerfQualityValue", 2);
         p.Set("DLSS.Feature.Create.Flags", 1 | 2 | 8);   // HDR, render-size motion vectors, depth inverted
         p.Set("DLSS.Use.HW.Depth", 1), p.Set("DLSS.Roughness.Mode", 0);
-        NgxHandle* handle = nullptr;
+        NgxHandle old{0x01d};   // as a game that gives CreateFeature the variable it released: only written, never followed
+        NgxHandle* handle = &old;
+        bool starved = false;
         if (argc > 3 && !strcmp(argv[3], "memory")) {
             patch_committed(g.dev);
-            g_no_memory = true;
+            vulkan_memory(g_no_memory = true);
             const NgxResult none = create(g.cl, kNgxFeatureRayReconstruction, &p, &handle);
             g_no_memory = false;
             printf("CreateFeature without memory: 0x%08X\n", unsigned(none));
-            if (ngx_ok(none)) throw std::runtime_error("CreateFeature went on without memory");
-            handle = nullptr;
+            // the bridge allocates with the network, beside the first frames: refused until the feature gives up
+            starved = ngx_ok(none);
+            if (!starved) {
+                vulkan_memory(false);
+                handle = &old;
+            }
         }
-        if (const NgxResult r = create(g.cl, kNgxFeatureRayReconstruction, &p, &handle); ngx_failed(r) || !handle)
-            throw std::runtime_error("CreateFeature failed");
+        if (!starved)
+            if (const NgxResult r = create(g.cl, kNgxFeatureRayReconstruction, &p, &handle); ngx_failed(r) || !handle)
+                throw std::runtime_error("CreateFeature failed");
         g.submit();
 
         ID3D12Resource* out = g.res(D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_DIMENSION_TEXTURE2D, OW, OH, DXGI_FORMAT_R32G32B32A32_FLOAT, UAV);
@@ -260,9 +281,26 @@ int main(int argc, char** argv) {
             printf("%ux%u: blue near the right edge %.4f\n", w, h, blue);
             return blue;
         };
+        if (starved) {
+            try { run(640, 360); } catch (const std::exception& e) { printf("without memory: %s\n", e.what()); g.submit(); }
+            vulkan_memory(false);
+            release(handle), handle = &old;
+            if (const NgxResult r = create(g.cl, kNgxFeatureRayReconstruction, &p, &handle); ngx_failed(r) || !handle)
+                throw std::runtime_error("CreateFeature failed with memory again");
+            g.submit();
+        }
+        if (handle == &old || old.id != 0x01d) throw std::runtime_error("CreateFeature wrote into the handle the game had");
         const double made = run(640, 360), up = run(960, 540);
         if (ngx_failed(release(handle))) throw std::runtime_error("ReleaseFeature failed");
         g.submit();
+        // OptiScaler shuts the provider down first and releases the feature after it
+        handle = &old;
+        if (const NgxResult r = create(g.cl, kNgxFeatureRayReconstruction, &p, &handle); ngx_failed(r) || handle == &old)
+            throw std::runtime_error("CreateFeature after ReleaseFeature failed");
+        g.submit();
+        const unsigned id = handle->id;
+        proc<NgxResult(RR_NGX_MSABI*)(ID3D12Device*)>("NVSDK_NGX_D3D12_Shutdown1")(g.dev);
+        if (handle->id != id || !ngx_failed(release(handle))) throw std::runtime_error("the shutdown freed the handle");
         if (!(made > 0.4) || !(std::fabs(up - made) < 0.03)) throw std::runtime_error("the larger frame was cut");
         printf("PROVIDER: ALL OK\n");
         fflush(stdout);
@@ -270,6 +308,6 @@ int main(int argc, char** argv) {
     } catch (const std::exception& e) {
         printf("PROVIDER: FAILED: %s\n", e.what());
         fflush(stdout);
-        TerminateProcess(GetCurrentProcess(), 1);
+        ExitProcess(1);   // the ASI writes its log out
     }
 }

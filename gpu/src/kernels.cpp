@@ -59,8 +59,8 @@ std::vector<std::string> Kernels::names() const {
     return v;
 }
 
-void Kernels::run(Gpu& d, const std::string& n, const void* pc, uint32_t size, uint32_t groups) const {
-    d.dispatch(k_.at(n), pc, size, groups);
+void Kernels::run(Gpu& d, const std::string& n, const void* pc, uint32_t size, uint32_t groups, uint32_t rows) const {
+    d.dispatch(k_.at(n), pc, size, groups, rows);
 }
 
 void Kernels::unload(Gpu& dev) {

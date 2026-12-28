@@ -131,8 +131,6 @@ vectorization (up to eight contiguous column-major elements). It remains in the
 review snapshot, with further operator tuning paused for review. The enc0_attr
 shader packs existing FP16 bit patterns directly to avoid an observed LLPC
 round-trip conversion corruption of the exposure attribute.
-See docs/test-evidence/mesa-aco-review-2026-11-09.md for validation boundaries
-and outstanding review items.
 
 ## Retained bounded cmat address lowering
 
@@ -153,8 +151,7 @@ threshold. Other loop and global unroll policies remain unchanged.
 
 Prepared integration consists of retained enc96 one-tile/reciprocal policy,
 dec96 FC1 row/tile source factor, this enc128 loop hint, and the two exact-stem
-address records. Source/record identity and combined correctness/timing evidence
-are documented in docs/test-evidence/mesa-aco-enc128-unroll-2026-11-10.md.
+address records.
 No throughput result establishes a general memory or synchronization bottleneck.
 
 ## Delivery candidate and cache rules
@@ -182,11 +179,4 @@ runtime index binds the JSON hash and each SPIR-V/code hash.
 Regular builds put raw capture files in <build>/aco-capture, outside stage.
 Only plugin, INI, runtime SPIR-V, records and the two manifests are delivered.
 Debug symbols, unit tests, benchmark, Mesa and ABI probe fixtures remain build
-artifacts. Use a fresh output directory to avoid stale files from older stages;
-verify_aco_delivery.py rejects unexpected files and incomplete record coverage.
-
-Final package audit, tool/archive inventory, reproduced issue and validation
-boundaries are in docs/test-evidence/mesa-aco-delivery-2026-11-10.md.
-One-time experiment tools moved to that report's adjacent experiment-tools.zip;
-manage_aco_experiment_archive.py verifies and restores their exact original
-paths before historical reproduction commands are used.
+artifacts. Use a fresh output directory to avoid stale files from older stages.

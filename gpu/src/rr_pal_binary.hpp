@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <filesystem>
@@ -323,6 +324,17 @@ inline Value pal_metadata(const Bytes& src) {
     return out;
 }
 
+// The container is the installed driver's own build: metadata below 3.6 is a driver from before the records.
+inline constexpr char kOldDriver[] = "older than 3.6";
+inline void require_version(const Value& ver) {
+    require(ver.kind == Value::Array && ver.items.size() == 2, "PAL metadata version");
+    const uint64_t major = ver.items[0].number(), minor = ver.items[1].number();
+    const char* path = std::getenv("OPENNR_DRIVER_PATH");   // selftest_mark.hpp
+    if (major == 3 && (minor == 6 || (minor > 6 && path && !std::strcmp(path, "trust")))) return;
+    throw std::runtime_error("PAL metadata version " + std::to_string(major) + "." + std::to_string(minor) + ", " +
+                             (major < 3 || (major == 3 && minor < 6) ? kOldDriver : "3.6 expected"));
+}
+
 struct XglLayout {
     unsigned push_base = 0;
     unsigned descriptor_slot = 0;
@@ -330,9 +342,7 @@ struct XglLayout {
 
 inline XglLayout xgl_layout(const Value& meta, unsigned push_bytes = 256) {
     require(push_bytes > 0 && push_bytes <= 256 && push_bytes % 4 == 0, "unsupported pipeline push range");
-    const auto& ver = meta.at("amdpal.version");
-    require(ver.kind == Value::Array && ver.items.size() == 2 &&
-            ver.items[0].number() == 3 && ver.items[1].number() == 6, "PAL metadata version");
+    require_version(meta.at("amdpal.version"));
     const auto& ps = meta.at("amdpal.pipelines");
     require(ps.kind == Value::Array && ps.items.size() == 1, "PAL pipeline count");
     const auto& p = ps.items[0];
@@ -397,8 +407,7 @@ inline Bytes splice_impl(Elf& e, const Record& r, unsigned push_bytes, unsigned 
         if(type!=32) {notes.insert(notes.end(),src.begin()+start,src.begin()+pos);continue;}
         require(name==Bytes({'A','M','D','G','P','U',0}),"unexpected PAL note owner");
         auto m=unpack(Bytes(src.begin()+desc,src.begin()+desc+ds));
-        auto& ver=m.at("amdpal.version");require(ver.kind==Value::Array && ver.items.size()==2 &&
-                ver.items[0].number()==3 && ver.items[1].number()==6,"PAL metadata version");
+        require_version(m.at("amdpal.version"));
         auto& ps=m.at("amdpal.pipelines");require(ps.kind==Value::Array && ps.items.size()==1,"PAL pipeline count");
         auto& p=ps.items[0];require(p.at(".user_data_limit").number()<=descriptor_slot+1 && p.at(".api").s=="Vulkan" &&
                 p.at(".type").s=="Cs","unsupported XGL user-data layout");

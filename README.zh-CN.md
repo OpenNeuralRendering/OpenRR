@@ -2,6 +2,12 @@
 
 [English](README.md) | [Português (Brasil)](README.pt-BR.md) | 简体中文
 
+> **本项目已结束。** 最后一个版本是 0.2.4，于 2026 年 12 月发布。它仍可使用和下载，但已无人维护：不会再有修复，也不会支持新的驱动或游戏，
+> issue 和 pull request 可能得不到回复。
+>
+> 代码是以 GPL-3.0-or-later 发布的自由软件。欢迎 fork：请保留许可证和署名，并使用你自己的名称。请从 [BUILDING.md](BUILDING.md) 开始，
+> 另见[已知问题](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler/blob/dlss-neural-rendering/KNOWN-ISSUES.md)和[未来的驱动](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler/blob/dlss-neural-rendering/FUTURE-DRIVERS.md)（英文）。
+
 > 本中文说明由非母语者撰写，尚未经过母语者审校。如有不准确或不自然之处，欢迎指正。
 
 OpenRR 在 AMD Radeon RX 9000 系列显卡（RDNA4）上运行 NVIDIA DLSS Ray Reconstruction（光线重建）的网络
@@ -9,7 +15,7 @@ OpenRR 在 AMD Radeon RX 9000 系列显卡（RDNA4）上运行 NVIDIA DLSS Ray R
 [OpenNR 的 OptiScaler 分支](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler) 中：游戏请求 DLSS Ray
 Reconstruction 时，由 OptiScaler 把画面交给 OpenRR。RX 7000 系列显卡和 RDNA3 / RDNA 3.5 核显为实验性支持。
 
-**状态：** 0.2.3，2026-12-24 发布。通过 Proton 运行的 Linux 为实验性支持。
+**状态：** 0.2.4，最后一个版本，2026 年 12 月。通过 Proton 运行的 Linux 为实验性支持。
 
 Copyright (c) 2026 Matheus Ferreira de Souza。许可证：GPL-3.0-or-later；0.1.7 及更早版本为 MIT（见[许可证](#许可证)）。
 
@@ -19,7 +25,8 @@ Discord：<https://discord.gg/2Tvt9KNWTt> · Ko-fi：<https://ko-fi.com/T6T213OV
 
 - **显卡**：RX 9000 系列（RDNA4）。RX 7000 系列和 RDNA3 / RDNA 3.5 核显（Radeon 780M、890M、8060S）为实验性支持，
   使用为 RDNA3 编译的 kernel。暂不支持其他显卡。
-- **驱动**：较新的 AMD Adrenalin 驱动。目前尚未规定最低版本。在 Linux 上使用 Mesa 的 RADV：见
+- **驱动**：AMD Adrenalin 26.11.2 或更新版本。比本版本更新的驱动请见
+  [FUTURE-DRIVERS.md](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler/blob/dlss-neural-rendering/FUTURE-DRIVERS.md)（英文）。在 Linux 上使用 Mesa 的 RADV：见
   [OpenNR on Linux](https://github.com/MatheusFerreiraS/OpenNR-OptiScaler/blob/dlss-neural-rendering/docs/LINUX.md)（英文）。
 - **游戏**：使用 DLSS Ray Reconstruction 的 D3D12 或 Vulkan 游戏。
 - **NVIDIA 文件**：`nvngx_dlssd.dll` 310.7.128、310.9.0、310.9.1 或 310.9.16。游戏启动时，OpenRR 从这个文件构建权重。
@@ -98,7 +105,9 @@ Everness）（以上为 D3D12）以及《夺宝奇兵：古老之圈》（Vulkan
 
 ## 编译
 
-需要 Visual Studio 2026（MSVC）、CMake 3.24 或更新版本，以及 Vulkan SDK（用于 `glslangValidator`）。
+[BUILDING.md](BUILDING.md) 列出所有选项、其他 kernel 集和测试方法。[DEVELOPMENT.md](DEVELOPMENT.md) 讲解代码结构，供想继续开发的人参考（均为英文）。
+
+需要 Visual Studio 2026（MSVC）、CMake 3.24 或更新版本、Python 3，以及 Vulkan SDK（用于 `glslangValidator` 和 `dxc`）。
 
 ```
 cmake -S gpu -B build -G "Visual Studio 18 2026" -A x64

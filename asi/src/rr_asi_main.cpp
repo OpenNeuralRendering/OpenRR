@@ -1369,6 +1369,7 @@ std::wstring resolve_log_path() {
 }
 
 void block_session(const std::string& why) {
+    if (why.find(ONR_RR_OUT_OF_MEMORY) != std::string::npos) return;   // of the moment: the next feature tries again
     std::lock_guard<std::mutex> lock(g_rt_mutex);
     if (g_blocked_reason.empty()) {
         g_blocked_reason = why;
@@ -2754,8 +2755,7 @@ NgxResult create_d3d12_rr(ID3D12GraphicsCommandList* cmd, NgxFeature feature,
     if (rc != ONR_RR_OK || !ctx->runtime_ctx) {
         const std::string err = runtime_last_error();
         log("[openrr] D3D12 Create failed (rc=%d): %s", rc, err.c_str());
-        // E_OUTOFMEMORY is of the moment, not of the session
-        if (err.find("(0x8007000e)") == std::string::npos) block_session("Create failed: " + err);
+        block_session("Create failed: " + err);
         return kNgxFailUnableToInitializeFeature;
     }
     struct CreateCleanup {
@@ -2783,9 +2783,7 @@ NgxResult create_d3d12_rr(ID3D12GraphicsCommandList* cmd, NgxFeature feature,
 
     const unsigned int id = g_next_rr_handle.fetch_add(1);
     ctx->handle_id = id;
-    if (*out == nullptr) {
-        ctx->allocated_handle = new NgxHandle{id};
-    }
+    ctx->allocated_handle = new NgxHandle{id};   // *out is not read: a game may still hold the one it released there
 
     uint32_t running_be = ONR_RR_BACKEND_D3D12;
     if (g_api4.GetBackend) g_api4.GetBackend(ctx->runtime_ctx, &running_be);
@@ -2820,11 +2818,7 @@ NgxResult create_d3d12_rr(ID3D12GraphicsCommandList* cmd, NgxFeature feature,
         sync_watchdog_rr_active_locked();
     }
     cleanup.committed = true;
-    if (allocated_out) {
-        *out = allocated_out;
-    } else {
-        (*out)->id = id;
-    }
+    *out = allocated_out;
     return kNgxOk;
 }
 
@@ -3194,8 +3188,7 @@ void destroy_all_d3d12_rr(ID3D12Device* filter_dev = nullptr) {
     }
     for (auto& ctx : list) {
         if (ctx) {
-            destroy_d3d12_rr_context(*ctx);
-            if (ctx->allocated_handle) delete ctx->allocated_handle;
+            destroy_d3d12_rr_context(*ctx);   // its handle stays: OptiScaler releases the feature after the shutdown
         }
     }
     vkd3d_list.clear();
@@ -3435,9 +3428,7 @@ NgxResult create_vk_rr_feature(VkDevice dev, const RrCreateParams& create, NgxHa
 
     const unsigned int id = g_next_rr_handle.fetch_add(1);
     ctx->handle_id = id;
-    if (*out == nullptr) {
-        ctx->allocated_handle = new NgxHandle{id};
-    }
+    ctx->allocated_handle = new NgxHandle{id};   // *out is not read: a game may still hold the one it released there
 
     log("[openrr] Vulkan Ray Reconstruction feature created (handle=0x%X, render=%ux%u -> output=%ux%u)",
         id, ctx->max_render_w, ctx->max_render_h, ctx->output_w, ctx->output_h);
@@ -3450,11 +3441,7 @@ NgxResult create_vk_rr_feature(VkDevice dev, const RrCreateParams& create, NgxHa
         sync_watchdog_rr_active_locked();
     }
     cleanup.committed = true;
-    if (allocated_out) {
-        *out = allocated_out;
-    } else {
-        (*out)->id = id;
-    }
+    *out = allocated_out;
     return kNgxOk;
 }
 
@@ -3597,7 +3584,6 @@ void destroy_all_vk_rr(VkDevice filter_dev = VK_NULL_HANDLE) {
             InternalVkScope vk_scope;
             g_api.Destroy(ctx->runtime_ctx);
         }
-        if (ctx->allocated_handle) delete ctx->allocated_handle;
     }
     if (!list.empty() && !any_active) {
         openrr::pe::control::Status st{};

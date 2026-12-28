@@ -56,9 +56,9 @@
 void block_main(ivec2 win);
 void main() {
 #if DEC_UP
-    int wid_ = pc.nwx * ((pc.size.y + pc.shift.y + 7) / 8) - 1 - int(gl_WorkGroupID.x);
+    int wid_ = pc.nwx * ((pc.size.y + pc.shift.y + 7) / 8) - 1 - WID;
 #else
-    int wid_ = int(gl_WorkGroupID.x);
+    int wid_ = WID;
 #endif
     ivec2 win = ivec2(wid_ % pc.nwx, wid_ / pc.nwx);
     flow_wait(win);
@@ -71,9 +71,9 @@ void main() {
 #if DEC_UP
     // dec1_0 walks the grid backwards, so dec1_1 (forwards) starts on the rows dec1_0 wrote last (measured: the DLAA
     // frame -0.03 ms); the enc1 skip it reads comes from DRAM either way
-    int wid_ = pc.nwx * ((pc.size.y + pc.shift.y + 7) / 8) - 1 - int(gl_WorkGroupID.x);
+    int wid_ = pc.nwx * ((pc.size.y + pc.shift.y + 7) / 8) - 1 - WID;
 #else
-    int wid_ = int(gl_WorkGroupID.x);
+    int wid_ = WID;
 #endif
     ivec2 win = ivec2(wid_ % pc.nwx, wid_ / pc.nwx);
 #endif
